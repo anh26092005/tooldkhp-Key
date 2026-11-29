@@ -16,7 +16,7 @@ function bodyObject(body) {
 }
 
 function portalPath(endpoint) {
-    if (typeof endpoint !== 'string' || !/^\/(dkhp|dkhpdk|eventWeb)(?:\/|\?|$)/.test(endpoint)) return null;
+    if (typeof endpoint !== 'string' || !/^\/(dkhp|dkhpdk|eventWeb|notification)(?:\/|\?|$)/.test(endpoint)) return null;
     // Reject normalization, fragments and backslashes so the endpoint cannot escape the API prefix.
     const path = endpoint.split('?')[0];
     if (/[\\#%]/.test(path) || path.split('/').some(part => part === '.' || part === '..') || endpoint.includes('#')) return null;

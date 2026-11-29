@@ -72,19 +72,49 @@ document.addEventListener('DOMContentLoaded', async () => {
     setInterval(updateTime, 1000);
 });
 
-// ==================== Persistent Form State ====================
+// ==================== Persistent Form State & Migration ====================
+function _migrateStoredRegisterDraft(rawObj) {
+    if (!rawObj || typeof rawObj !== 'object') return null;
+    const state = { ...rawObj };
+    const isUnmigrated = state.schemaVersion !== 2;
+    const legacyLoops = new Set(['10', '100', 10, 100, '', null, undefined]);
+    const legacyDelays = new Set(['5', '50', '100', '150', '500', 5, 50, 100, 150, 500, '', null, undefined]);
+    const legacyDelayMaxs = new Set(['10', '100', '150', '700', '1000', 10, 100, 150, 700, 1000, '', null, undefined]);
+
+    if (isUnmigrated && (legacyLoops.has(state.loop) || Number(state.loop) < 0)) {
+        state.loop = '0';
+    }
+    if (isUnmigrated && legacyDelays.has(state.delay)) {
+        state.delay = '360';
+    }
+    if (isUnmigrated && legacyDelayMaxs.has(state.delayMax)) {
+        state.delayMax = '560';
+    }
+    state.schemaVersion = 2;
+    return state;
+}
+
 function saveRegisterFormState() {
     try {
+        const loopEl = document.getElementById('register-loop');
+        const delayEl = document.getElementById('register-delay');
+        const delayMaxEl = document.getElementById('register-delay-max');
         const state = {
+            schemaVersion: 2,
             classIds: document.getElementById('class-ids')?.value || '',
             type: document.getElementById('register-type')?.value || 'main',
-            loop: document.getElementById('register-loop')?.value || '10',
-            delay: document.getElementById('register-delay')?.value || '50',
-            delayMax: document.getElementById('register-delay-max')?.value || '100',
+            loop: loopEl && loopEl.value !== '' ? loopEl.value : '0',
+            delay: delayEl && delayEl.value !== '' ? delayEl.value : '360',
+            delayMax: delayMaxEl && delayMaxEl.value !== '' ? delayMaxEl.value : '560',
             timer: document.getElementById('register-timer-input')?.value || '',
             mode: document.getElementById('register-mode')?.value || 'browser'
         };
-        localStorage.setItem('dkhp_register_form_state', JSON.stringify(state));
+        if (typeof localStorage !== 'undefined' && localStorage) {
+            localStorage.setItem('dkhp_register_form_state', JSON.stringify(state));
+        }
+        if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+            sessionStorage.setItem('dkhp_register_form_state', JSON.stringify(state));
+        }
     } catch (e) {
         console.warn('Không thể lưu trạng thái form ĐKHP:', e);
     }
@@ -92,25 +122,42 @@ function saveRegisterFormState() {
 
 function restoreRegisterFormState() {
     try {
-        const raw = localStorage.getItem('dkhp_register_form_state');
+        if (typeof migrateLegacyAutomationDrafts === 'function') {
+            migrateLegacyAutomationDrafts();
+        }
+        const rawSession = (typeof sessionStorage !== 'undefined' && sessionStorage)
+            ? sessionStorage.getItem('dkhp_register_form_state')
+            : null;
+        const rawLocal = (typeof localStorage !== 'undefined' && localStorage)
+            ? localStorage.getItem('dkhp_register_form_state')
+            : null;
+        const raw = rawLocal || rawSession;
+
         if (raw) {
-            const state = JSON.parse(raw);
+            const state = _migrateStoredRegisterDraft(JSON.parse(raw));
+            if (typeof localStorage !== 'undefined' && localStorage && rawLocal) {
+                localStorage.setItem('dkhp_register_form_state', JSON.stringify(state));
+            }
+            if (typeof sessionStorage !== 'undefined' && sessionStorage && rawSession) {
+                sessionStorage.setItem('dkhp_register_form_state', JSON.stringify(state));
+            }
             if (state.classIds !== undefined && document.getElementById('class-ids')) {
                 document.getElementById('class-ids').value = state.classIds;
             }
             if (state.type && document.getElementById('register-type')) {
                 document.getElementById('register-type').value = state.type;
             }
-            if (state.loop && document.getElementById('register-loop')) {
-                document.getElementById('register-loop').value = state.loop;
+            if (document.getElementById('register-loop')) {
+                const parsedLoop = parseInt(state.loop, 10);
+                document.getElementById('register-loop').value = String(Number.isFinite(parsedLoop) && parsedLoop >= 0 ? parsedLoop : 0);
             }
             if (document.getElementById('register-delay')) {
-                const val = (state.delay === '500' || state.delay === '5' || !state.delay) ? '50' : state.delay;
-                document.getElementById('register-delay').value = val;
+                const parsedDelay = parseInt(state.delay, 10);
+                document.getElementById('register-delay').value = String(Number.isFinite(parsedDelay) && parsedDelay >= 1 ? parsedDelay : 360);
             }
             if (document.getElementById('register-delay-max')) {
-                const valMax = (state.delayMax === '1000' || state.delayMax === '10' || !state.delayMax) ? '100' : state.delayMax;
-                document.getElementById('register-delay-max').value = valMax;
+                const parsedMax = parseInt(state.delayMax, 10);
+                document.getElementById('register-delay-max').value = String(Number.isFinite(parsedMax) && parsedMax >= 1 ? parsedMax : 560);
             }
             if (state.timer !== undefined && document.getElementById('register-timer-input')) {
                 document.getElementById('register-timer-input').value = state.timer;
@@ -119,8 +166,9 @@ function restoreRegisterFormState() {
                 document.getElementById('register-mode').value = state.mode;
             }
         } else {
-            if (document.getElementById('register-delay')) document.getElementById('register-delay').value = '50';
-            if (document.getElementById('register-delay-max')) document.getElementById('register-delay-max').value = '100';
+            if (document.getElementById('register-loop')) document.getElementById('register-loop').value = '0';
+            if (document.getElementById('register-delay')) document.getElementById('register-delay').value = '360';
+            if (document.getElementById('register-delay-max')) document.getElementById('register-delay-max').value = '560';
         }
     } catch (e) {
         console.warn('Không thể phục hồi trạng thái form ĐKHP:', e);
@@ -441,6 +489,14 @@ function showDashboard(studentInfo) {
 
     // Tự động khôi phục lại các môn học và cấu hình đã nhập trước đó
     try { restoreRegisterFormState(); } catch (e) { }
+    try { if (typeof restoreEventFormDraft === 'function') restoreEventFormDraft(); } catch (e) { }
+
+    // Tự động kéo thông báo sự kiện đang mở từ Portal UTH (/notification/getNote)
+    try {
+        if (typeof discoverPortalEvents === 'function') {
+            discoverPortalEvents({ silent: true }).catch(() => {});
+        }
+    } catch (e) { }
 
     // Prefetch registered schedules
     try { updateRegisteredSchedules(); } catch (e) { }
@@ -474,29 +530,98 @@ function switchTab(tab) {
 }
 
 // ==================== Auto Registration (Tab 1) ====================
-// Global variables for backend auto register
+// Global variables for auto register
 let autoRegisterRunning = false;
 let autoRegisterTimeout = null;
+let _autoRegisterAbortController = null;
+
+/**
+ * Nhận diện chính xác thông báo từ Portal xác nhận môn/lớp ĐÃ ĐƯỢC ĐĂNG KÝ.
+ * Tuyệt đối trả false với các lỗi tạm thời / nghiệp vụ như:
+ * "Lớp học phần không cho phép đăng ký", "Lớp học phần đã đầy", "Chưa đến thời gian đăng ký", "Trùng lịch học"...
+ */
+function isAlreadyRegisteredMessage(message) {
+    if (!message || typeof message !== 'string') return false;
+    const norm = message.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!norm) return false;
+    if (
+        norm.includes('không cho phép') ||
+        norm.includes('chưa cho phép') ||
+        norm.includes('không được phép') ||
+        norm.includes('chưa mở') ||
+        norm.includes('đã khóa') ||
+        norm.includes('đã đầy') ||
+        norm.includes('hết chỗ') ||
+        norm.includes('quá sĩ số') ||
+        norm.includes('đủ sĩ số') ||
+        norm.includes('chưa đến thời gian') ||
+        norm.includes('ngoài thời gian') ||
+        norm.includes('hết thời gian') ||
+        norm.includes('chưa tới giờ') ||
+        norm.includes('trùng lịch') ||
+        norm.includes('trùng thời khóa biểu') ||
+        norm.includes('trùng tiết') ||
+        norm.includes('xung đột') ||
+        norm.includes('không thành công') ||
+        norm.includes('không thể đăng ký') ||
+        norm.includes('chưa đăng ký') ||
+        norm.includes('hủy đăng ký')
+    ) {
+        return false;
+    }
+    return (
+        /(?:môn học|môn|học phần|lớp học phần|lớp)\s+(?:này\s+|đó\s+)?đã\s+(?:được\s+)?đăng ký/.test(norm) ||
+        /(?:sinh viên|bạn)\s+đã\s+đăng ký\b/.test(norm) ||
+        /^đã\s+(?:được\s+)?đăng ký\s+(?:môn|học phần|lớp|trước đó)/.test(norm) ||
+        norm.includes('already registered') ||
+        norm.includes('already enrolled')
+    );
+}
+
+function _sleepWithAbort(ms, signal) {
+    return new Promise(resolve => {
+        if (ms <= 0) {
+            resolve(!signal || !signal.aborted);
+            return;
+        }
+        if (signal && signal.aborted) {
+            resolve(false);
+            return;
+        }
+        const onAbort = () => {
+            clearTimeout(tid);
+            resolve(false);
+        };
+        const tid = setTimeout(() => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            resolve(true);
+        }, ms);
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+}
 
 async function startAutoRegister() {
+    if (autoRegisterRunning) return;
     saveRegisterFormState();
 
-    const classIdsText = document.getElementById('class-ids').value.trim();
-    const type = document.getElementById('register-type').value;
-    const loop = parseInt(document.getElementById('register-loop').value) || 10;
-    const delay = parseInt(document.getElementById('register-delay').value) || 50;
-    const delayMax = parseInt(document.getElementById('register-delay-max')?.value) || 100;
-    const timerInput = document.getElementById('register-timer-input').value;
+    const classIdsText = (document.getElementById('class-ids')?.value || '').trim();
+    const type = document.getElementById('register-type')?.value || 'main';
+    const rawLoop = parseInt(document.getElementById('register-loop')?.value ?? '0', 10);
+    const loop = Number.isFinite(rawLoop) && rawLoop >= 1 ? rawLoop : 0; // 0 = spam liên tục đến khi đăng ký thành công
+    const rawDelay = parseInt(document.getElementById('register-delay')?.value ?? '360', 10);
+    const delay = Number.isFinite(rawDelay) && rawDelay >= 1 ? rawDelay : 360;
+    const rawDelayMax = parseInt(document.getElementById('register-delay-max')?.value ?? '560', 10);
+    const delayMax = Number.isFinite(rawDelayMax) && rawDelayMax >= delay ? rawDelayMax : Math.max(delay, 560);
+    const timerInput = document.getElementById('register-timer-input')?.value || '';
     const mode = document.getElementById('register-mode')?.value || 'browser';
 
     let targetTimeStr = null;
     if (timerInput) {
         const now = new Date();
         const [hours, minutes, seconds] = timerInput.split(':').map(Number);
-        const targetTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, seconds || 0);
-
+        const targetTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours || 0, minutes || 0, seconds || 0);
         if (targetTime <= now) {
-            targetTime.setDate(targetTime.getDate() + 1); // Tomorrow
+            targetTime.setDate(targetTime.getDate() + 1);
         }
         targetTimeStr = targetTime.toISOString();
     }
@@ -506,54 +631,62 @@ async function startAutoRegister() {
         return;
     }
 
-    const classIds = classIdsText.split('\n').map(id => id.trim()).filter(id => id);
-
+    const classIds = classIdsText.split('\n').map(id => id.trim()).filter(Boolean);
     if (classIds.length === 0) {
         showToast('Không có ID lớp hợp lệ', 'error');
         return;
     }
 
+    // Snapshot cấu hình tại thời điểm Start
+    const groupsSnapshot = Array.isArray(_activeCourseGroups)
+        ? _activeCourseGroups.map(g => ({ ...g, classIds: Array.isArray(g.classIds) ? [...g.classIds] : [] }))
+        : [];
+    const abortController = new AbortController();
+    _autoRegisterAbortController = abortController;
+
     autoRegisterRunning = true;
-    document.getElementById('start-register-btn').disabled = true;
-    document.getElementById('stop-register-btn').disabled = false;
+    const startBtn = document.getElementById('start-register-btn');
+    const stopBtn = document.getElementById('stop-register-btn');
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = false;
     clearRegisterLog();
 
     const runLocalDirect = () => {
         if (targetTimeStr) {
             addLog('register-log', `⏳ Đang đợi trên trình duyệt đến ${new Date(targetTimeStr).toLocaleTimeString('vi-VN')}... (Vui lòng không tắt tab này)`, 'info');
             updateStatus('Đang đợi đến giờ...');
-            const timeToWait = new Date(targetTimeStr).getTime() - new Date().getTime();
+            const timeToWait = Math.max(0, new Date(targetTimeStr).getTime() - Date.now());
             autoRegisterTimeout = setTimeout(() => {
-                if (autoRegisterRunning) {
-                    runLocalRegisterLoop(classIds, type, loop, delay, delayMax);
+                if (autoRegisterRunning && !abortController.signal.aborted) {
+                    runLocalRegisterLoop(classIds, type, loop, delay, delayMax, groupsSnapshot, abortController.signal);
                 }
-            }, Math.max(0, timeToWait));
+            }, timeToWait);
         } else {
-            runLocalRegisterLoop(classIds, type, loop, delay, delayMax);
+            runLocalRegisterLoop(classIds, type, loop, delay, delayMax, groupsSnapshot, abortController.signal);
         }
     };
 
     if (mode === 'server') {
+        const loopText = loop <= 0 ? 'liên tục đến khi xong' : `${loop} lượt`;
         if (targetTimeStr) {
             addLog('register-log', `⏳ Đang gửi lịch hẹn giờ lên máy chủ (thời gian: ${new Date(targetTimeStr).toLocaleTimeString('vi-VN')})...`, 'info');
             updateStatus('Đang đẩy lên máy chủ...');
         } else {
-            addLog('register-log', `🚀 Đang khởi chạy đăng ký ngầm trên máy chủ (${loop} lượt, ${classIds.length} môn)...`, 'info');
+            addLog('register-log', `🚀 Đang khởi chạy đăng ký ngầm trên máy chủ (${loopText}, ${classIds.length} lớp)...`, 'info');
             updateStatus('Đang kết nối máy chủ...');
         }
 
         try {
             const credentials = api.getCredentials();
-            const result = await api.startAutoRegister(classIds, type, loop, delay, delayMax, targetTimeStr, credentials, _activeCourseGroups);
+            const result = await api.startAutoRegister(classIds, type, loop, delay, delayMax, targetTimeStr, credentials, groupsSnapshot);
             if (result.success) {
                 if (targetTimeStr) {
-                    addLog('register-log', `✅ Đã lưu hẹn giờ lên máy chủ! Bạn có thể tắt trình duyệt, đúng giờ hệ thống sẽ tự chạy ngầm.`, 'success');
-                    addLog('register-log', `🔗 Xem nhật ký chạy ngầm tại: <a href="/api/registration/view-logs" target="_blank" style="color:#60a5fa;text-decoration:underline;">/api/registration/view-logs</a>`, 'info');
-                    addLog('register-log', `👀 Đang kết nối trực tiếp để theo dõi log máy chủ...`, 'info');
+                    addLog('register-log', '✅ Đã lưu hẹn giờ lên máy chủ! Đúng giờ hệ thống sẽ tự chạy ngầm.', 'success');
+                    addLog('register-log', '🔗 Nhật ký chạy ngầm: /api/registration/view-logs', 'info');
                     updateStatus('Đã hẹn giờ trên máy chủ');
                 } else {
-                    addLog('register-log', `✅ Đã bắt đầu chạy ngầm trên máy chủ! Bạn có thể tắt tab hoặc chuyển trang thoải mái.`, 'success');
-                    addLog('register-log', `🔗 Xem nhật ký chạy ngầm tại: <a href="/api/registration/view-logs" target="_blank" style="color:#60a5fa;text-decoration:underline;">/api/registration/view-logs</a>`, 'info');
+                    addLog('register-log', '✅ Đã bắt đầu chạy ngầm trên máy chủ!', 'success');
+                    addLog('register-log', '🔗 Nhật ký chạy ngầm: /api/registration/view-logs', 'info');
                     updateStatus('Đang chạy ngầm trên máy chủ...');
                 }
                 startAutoRegisterPolling();
@@ -566,44 +699,58 @@ async function startAutoRegister() {
             runLocalDirect();
         }
     } else {
-        // Mặc định chạy trực tiếp trên trình duyệt
         runLocalDirect();
     }
 }
 
-async function runLocalRegisterLoop(initialClassIds, type, loop, delay, delayMax) {
-    let pendingClassIds = [...initialClassIds];
+async function runLocalRegisterLoop(initialClassIds, type = 'main', loop = 0, delay = 360, delayMax = 560, courseGroupsSnapshot = null, externalSignal = null) {
+    let pendingClassIds = [...initialClassIds].map(String);
+    const groups = Array.isArray(courseGroupsSnapshot) ? courseGroupsSnapshot : (_activeCourseGroups || []);
+    const signal = externalSignal || (_autoRegisterAbortController ? _autoRegisterAbortController.signal : null);
+    const unlimited = !Number.isFinite(loop) || loop <= 0;
+    const minDelay = Number.isFinite(delay) && delay >= 0 ? delay : 360;
+    const maxDelay = Number.isFinite(delayMax) && delayMax >= minDelay ? delayMax : Math.max(minDelay, 560);
+
+    autoRegisterRunning = true;
     updateStatus('Đang đăng ký tự động...');
-    addLog('register-log', `🚀 Bắt đầu spam trên trình duyệt: ${pendingClassIds.length} môn (${pendingClassIds.join(', ')}), tối đa ${loop} lượt`, 'info');
-    addLog('register-log', `🛡️ Tự phục hồi: Đã bật Auto Re-login khi đứt phiên & chống mất lượt khi cổng trường quá tải.`, 'info');
+    const loopLabel = unlimited ? 'săn liên tục đến khi đăng ký thành công' : `tối đa ${loop} lượt`;
+    addLog('register-log', `🚀 Bắt đầu spam trên trình duyệt: ${pendingClassIds.length} lớp (${pendingClassIds.join(', ')}), chế độ ${loopLabel} (delay ${minDelay}–${maxDelay}ms)`, 'info');
+    addLog('register-log', '🛡️ Tự phục hồi: Đã bật Auto Re-login khi đứt phiên & không dừng sớm trước lỗi cổng trường.', 'info');
 
     let currentIteration = 0;
     let consecutiveServerErrorCount = 0;
 
-    while (currentIteration < loop && autoRegisterRunning && pendingClassIds.length > 0) {
-        addLog('register-log', `===== Lượt thử ${currentIteration + 1}/${loop} (Còn ${pendingClassIds.length} môn) =====`, 'info');
+    while ((unlimited || currentIteration < loop) && autoRegisterRunning && (!signal || !signal.aborted) && pendingClassIds.length > 0) {
+        const turnHeader = unlimited
+            ? `===== Lượt thử ${currentIteration + 1} (Còn ${pendingClassIds.length} lớp) =====`
+            : `===== Lượt thử ${currentIteration + 1}/${loop} (Còn ${pendingClassIds.length} lớp) =====`;
+        addLog('register-log', turnHeader, 'info');
 
         const currentBatch = [...pendingClassIds];
         let iterationRetryNeeded = false;
 
         for (const classId of currentBatch) {
-            if (!autoRegisterRunning) return;
-            if (!pendingClassIds.includes(classId)) continue;
+            if (!autoRegisterRunning || (signal && signal.aborted)) return;
+            if (!pendingClassIds.includes(String(classId))) continue;
 
             addLog('register-log', `🔄 Thử đăng ký lớp: ${classId}`, 'info');
 
             let result;
-            if (type === 'main') result = await api.registerMainClass(classId);
-            else if (type === 'extra') result = await api.registerExtraClass(classId);
-            else result = await api.registerImprovementClass(classId);
+            if (type === 'extra') result = await api.registerExtraClass(classId, signal);
+            else if (type === 'improvement') result = await api.registerImprovementClass(classId, signal);
+            else result = await api.registerMainClass(classId, signal);
 
-            if (result.success) {
+            if (!autoRegisterRunning || (signal && signal.aborted) || result?.isAborted) return;
+
+            const alreadyRegistered = !result.success && isAlreadyRegisteredMessage(result.message);
+
+            if (result.success || alreadyRegistered) {
                 consecutiveServerErrorCount = 0;
-                addLog('register-log', `✅ THÀNH CÔNG: ${result.message} (Lớp: ${classId})`, 'success');
-                
-                // Tìm xem lớp này có thuộc nhóm môn (courseGroup) nào không
+                const statusPrefix = result.success ? '✅ THÀNH CÔNG' : '✅ ĐÃ ĐĂNG KÝ';
+                addLog('register-log', `${statusPrefix}: ${result.message} (Lớp: ${classId})`, 'success');
+
                 const strClassId = String(classId);
-                const matchedGroup = (_activeCourseGroups || []).find(g => 
+                const matchedGroup = (groups || []).find(g =>
                     g.classIds && g.classIds.map(String).includes(strClassId)
                 );
 
@@ -611,80 +758,78 @@ async function runLocalRegisterLoop(initialClassIds, type, loop, delay, delayMax
                     const siblingIds = matchedGroup.classIds.map(String);
                     const otherSiblings = siblingIds.filter(id => id !== strClassId);
                     pendingClassIds = pendingClassIds.filter(id => !siblingIds.includes(String(id)));
-                    addLog('register-log', `🎉 Môn [${matchedGroup.tenHocPhan || matchedGroup.maHocPhan}] đã đăng ký thành công lớp ${strClassId}! Tự động loại bỏ ${otherSiblings.length} lớp dự phòng còn lại (${otherSiblings.join(', ')}) khỏi danh sách chờ.`, 'success');
+                    addLog('register-log', `🎉 Môn [${matchedGroup.tenHocPhan || matchedGroup.maHocPhan}] đã hoàn tất ở lớp ${strClassId}! Tự động loại bỏ ${otherSiblings.length} lớp dự phòng còn lại (${otherSiblings.join(', ')}) khỏi danh sách chờ.`, 'success');
                 } else {
                     pendingClassIds = pendingClassIds.filter(id => String(id) !== strClassId);
-                    addLog('register-log', `🗑️ Đã xóa lớp ${classId} khỏi danh sách chờ. Còn lại: ${pendingClassIds.length} môn`, 'info');
+                    addLog('register-log', `🗑️ Đã hoàn tất lớp ${classId}. Còn lại: ${pendingClassIds.length} lớp`, 'info');
                 }
 
-                // Cập nhật textarea giao diện & lưu vào localStorage
                 const textarea = document.getElementById('class-ids');
                 if (textarea) {
                     textarea.value = pendingClassIds.join('\n');
                 }
                 saveRegisterFormState();
 
-                showToast(`Đăng ký thành công lớp ${classId}!`, 'success');
+                showToast(`Đăng ký hoàn tất lớp ${classId}!`, 'success');
                 if (typeof playSuccessSound === 'function') playSuccessSound();
-                updateRegisteredSchedules(); // Update schedules
+                if (typeof updateRegisteredSchedules === 'function') updateRegisteredSchedules();
 
-                // Nếu đã đăng ký hết tất cả các ID thì mới dừng
                 if (pendingClassIds.length === 0) {
-                    addLog('register-log', '🎉 ĐÃ ĐĂNG KÝ THÀNH CÔNG TẤT CẢ CÁC LỚP!', 'success');
+                    addLog('register-log', '🎉 ĐÃ ĐĂNG KÝ HOÀN TẤT TẤT CẢ CÁC LỚP!', 'success');
                     stopAutoRegisterLocally('Hoàn thành');
                     return;
                 }
-            } else if (result.isUnauthorized || (result.message && (result.message.toLowerCase().includes('hết hạn') || result.message.toLowerCase().includes('token')))) {
-                // Xử lý khi cổng trường ngắt phiên / 401 Unauthorized
-                addLog('register-log', `⚠️ Phiên làm việc hết hạn hoặc bị ngắt! Đang tự động đăng nhập lại...`, 'warning');
+            } else if (result.isUnauthorized) {
+                addLog('register-log', '⚠️ Phiên làm việc hết hạn hoặc bị ngắt! Đang tự động đăng nhập lại...', 'warning');
                 updateStatus('Đang tự động đăng nhập lại...');
                 const relogged = await api.tryAutoRelogin();
+                if (!autoRegisterRunning || (signal && signal.aborted)) return;
                 if (relogged) {
                     addLog('register-log', `✅ Đã đăng nhập lại thành công! Thử lại ngay lớp: ${classId}...`, 'success');
                     updateStatus('Đang đăng ký tự động...');
                     iterationRetryNeeded = true;
-                    break; // Ngắt batch này để thử lại ngay
+                    break;
                 } else {
-                    addLog('register-log', `❌ Không thể tự động đăng nhập lại cổng trường. Vui lòng đăng nhập lại bằng tay!`, 'error');
+                    addLog('register-log', '❌ Không thể tự động đăng nhập lại cổng trường (sai tài khoản/mật khẩu hoặc thiếu thông tin). Vui lòng đăng nhập lại!', 'error');
                     stopAutoRegisterLocally('Hết phiên');
                     return;
                 }
-            } else if (result.isServerError || result.isNetworkError || (result.statusCode && result.statusCode >= 500)) {
-                // Xử lý khi cổng trường nghẽn 500/502/503/504 hoặc rớt mạng
+            } else if (result.isRateLimit || result.isServerError || result.isNetworkError || (result.statusCode && result.statusCode >= 500)) {
                 consecutiveServerErrorCount++;
-                const waitTime = Math.min(2000 + consecutiveServerErrorCount * 500, 5000);
+                const waitTime = Math.min(1500 + consecutiveServerErrorCount * 500, 5000);
                 addLog('register-log', `⚠️ Cổng trường quá tải/nghẽn mạng (${result.message}). Giữ nguyên lượt thử, tự động chờ ${waitTime / 1000}s rồi thử lại...`, 'warning');
                 updateStatus(`Đang chờ cổng trường hồi phục (${waitTime / 1000}s)...`);
-                await new Promise(resolve => setTimeout(resolve, waitTime));
+                const ok = await _sleepWithAbort(waitTime, signal);
+                if (!ok || !autoRegisterRunning) return;
                 updateStatus('Đang đăng ký tự động...');
                 iterationRetryNeeded = true;
-                break; // Thử lại batch này, không tăng currentIteration!
+                break;
             } else {
-                // Thất bại nghiệp vụ bình thường (Lớp đầy, trùng lịch...)
+                // Tuyệt đối không dừng sớm khi gặp "Lớp học phần không cho phép đăng ký", "Lớp học phần đã đầy", "Chưa đến thời gian đăng ký", "Trùng lịch học"...
                 consecutiveServerErrorCount = 0;
-                addLog('register-log', `❌ Thất bại: ${result.message} (Lớp: ${classId})`, 'error');
+                addLog('register-log', `❌ Chưa được: ${result.message} (Lớp: ${classId})`, 'error');
             }
         }
 
         if (iterationRetryNeeded) {
-            // Không tăng currentIteration để không bị mất lượt oan!
             continue;
         }
 
         currentIteration++;
 
-        if (currentIteration < loop && autoRegisterRunning && pendingClassIds.length > 0) {
-            const currentDelay = Math.floor(Math.random() * (delayMax - delay + 1)) + delay;
+        if ((unlimited || currentIteration < loop) && autoRegisterRunning && (!signal || !signal.aborted) && pendingClassIds.length > 0) {
+            const currentDelay = Math.floor(Math.random() * (maxDelay - minDelay + 1)) + minDelay;
             addLog('register-log', `⏳ Chờ ${currentDelay}ms trước lượt tiếp theo...`, 'warning');
-            await new Promise(resolve => setTimeout(resolve, currentDelay));
+            const ok = await _sleepWithAbort(currentDelay, signal);
+            if (!ok || !autoRegisterRunning) return;
         }
     }
 
     if (autoRegisterRunning) {
         if (pendingClassIds.length === 0) {
-            addLog('register-log', '🎉 ĐÃ ĐĂNG KÝ THÀNH CÔNG TẤT CẢ CÁC LỚP!', 'success');
+            addLog('register-log', '🎉 ĐÃ ĐĂNG KÝ HOÀN TẤT TẤT CẢ CÁC LỚP!', 'success');
         } else {
-            addLog('register-log', `🛑 Đã hoàn thành tất cả các lượt thử. Còn lại ${pendingClassIds.length} lớp chưa đăng ký: ${pendingClassIds.join(', ')}`, 'warning');
+            addLog('register-log', `🛑 Đã hoàn thành ${loop} lượt thử. Còn lại ${pendingClassIds.length} lớp chưa đăng ký: ${pendingClassIds.join(', ')}`, 'warning');
         }
         stopAutoRegisterLocally('Hoàn thành');
     }
@@ -692,6 +837,10 @@ async function runLocalRegisterLoop(initialClassIds, type, loop, delay, delayMax
 
 function stopAutoRegisterLocally(statusText) {
     autoRegisterRunning = false;
+    if (_autoRegisterAbortController) {
+        try { _autoRegisterAbortController.abort(); } catch (_) { }
+        _autoRegisterAbortController = null;
+    }
     if (autoRegisterTimeout) {
         clearTimeout(autoRegisterTimeout);
         autoRegisterTimeout = null;
@@ -700,8 +849,10 @@ function stopAutoRegisterLocally(statusText) {
         clearInterval(backendPollInterval);
         backendPollInterval = null;
     }
-    document.getElementById('start-register-btn').disabled = false;
-    document.getElementById('stop-register-btn').disabled = true;
+    const startBtn = document.getElementById('start-register-btn');
+    const stopBtn = document.getElementById('stop-register-btn');
+    if (startBtn) startBtn.disabled = false;
+    if (stopBtn) stopBtn.disabled = true;
     updateStatus(statusText || 'Sẵn sàng');
 }
 
@@ -1575,12 +1726,12 @@ function checkMutualConflict(schedA, schedB) {
 
 // ==================== Step 2 Direct Live Auto Register & Spam Request ====================
 let _step2AutoRegisterRunning = false;
-let _step2ModalLoopCount = 5000;
+let _step2AbortController = null;
 let _spamRequestCount = 0;
-let _spamBaseDelay = 350;
+let _spamBaseDelay = 460; // Default 360–560ms
 
 function setSpamDelay(ms, btnEl) {
-    _spamBaseDelay = parseInt(ms, 10) || 350;
+    _spamBaseDelay = parseInt(ms, 10) || 460;
     document.querySelectorAll('.spam-speed-btn').forEach(btn => {
         btn.classList.remove('active');
         btn.style.background = 'white';
@@ -1596,9 +1747,11 @@ function setSpamDelay(ms, btnEl) {
 }
 
 function getRandomSpamDelay() {
-    // Tạo khoảng delay ngẫu nhiên (+- 25%) để mô phỏng người thật và tránh bị chặn
-    const min = Math.max(80, Math.floor(_spamBaseDelay * 0.75));
-    const max = Math.floor(_spamBaseDelay * 1.25);
+    if (_spamBaseDelay === 460) {
+        return Math.floor(Math.random() * (560 - 360 + 1)) + 360;
+    }
+    const min = Math.max(80, Math.floor(_spamBaseDelay * 0.78));
+    const max = Math.floor(_spamBaseDelay * 1.22);
     return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
@@ -2018,13 +2171,27 @@ function addStep2ModalLog(message, type = 'info') {
     else if (type === 'error') color = '#f87171';
     else if (type === 'warning') color = '#fbbf24';
 
-    logItem.innerHTML = `<span style="color:#64748b;">[${time}]</span> <span style="color:${color};">${message}</span>`;
+    const timeEl = document.createElement('span');
+    timeEl.style.color = '#64748b';
+    timeEl.textContent = `[${time}] `;
+
+    const msgEl = document.createElement('span');
+    msgEl.style.color = color;
+    msgEl.textContent = _redactAppSecrets(message);
+
+    logItem.appendChild(timeEl);
+    logItem.appendChild(msgEl);
     box.appendChild(logItem);
     box.scrollTop = box.scrollHeight;
 }
 
 async function runStep2LiveAutoRegister() {
+    if (_step2AutoRegisterRunning) return;
     _step2AutoRegisterRunning = true;
+
+    const abortController = new AbortController();
+    _step2AbortController = abortController;
+    const signal = abortController.signal;
 
     const stopBtn = document.getElementById('step2-modal-stop-btn');
     if (stopBtn) stopBtn.style.display = 'inline-block';
@@ -2038,32 +2205,32 @@ async function runStep2LiveAutoRegister() {
         bottomStatusEl.textContent = 'Đang spam request các lớp học...';
     }
 
-    addStep2ModalLog(`🚀 Bắt đầu spam request cho ${_activeCourseGroups.length} môn học đã chọn (Delay ngẫu nhiên)...`, 'info');
+    addStep2ModalLog(`🚀 Bắt đầu spam liên tục cho ${_activeCourseGroups.length} môn học đã chọn (đến khi đăng ký thành công)...`, 'info');
 
     let iteration = 0;
-    const maxLoop = _step2ModalLoopCount;
+    let consecutiveTransientErr = 0;
 
-    while (iteration < maxLoop && _step2AutoRegisterRunning) {
-        // Chỉ lấy những môn CHƯA thành công (môn đã thành công sẽ tự động bị loại bỏ)
+    while (_step2AutoRegisterRunning && !signal.aborted) {
         const pendingGroups = _activeCourseGroups.filter(g => g.status !== 'success');
         if (pendingGroups.length === 0) {
             break;
         }
 
         iteration++;
-        addStep2ModalLog(`===== Vòng spam ${iteration}/${maxLoop} (Còn ${pendingGroups.length} môn chưa xong) =====`, 'info');
+        addStep2ModalLog(`===== Vòng spam ${iteration} (Còn ${pendingGroups.length} môn chưa xong) =====`, 'info');
+
+        let abortedForAuth = false;
 
         for (const group of pendingGroups) {
-            if (!_step2AutoRegisterRunning) break;
+            if (!_step2AutoRegisterRunning || signal.aborted) break;
             if (group.status === 'success') continue;
 
             group.status = 'running';
 
             for (const classId of group.classIds) {
-                if (!_step2AutoRegisterRunning) break;
+                if (!_step2AutoRegisterRunning || signal.aborted) break;
                 if (group.status === 'success') break;
 
-                // Increment request counter
                 _spamRequestCount++;
                 if (countEl) countEl.textContent = _spamRequestCount;
 
@@ -2075,76 +2242,121 @@ async function runStep2LiveAutoRegister() {
                 let result;
                 try {
                     if (group.type === 'extra') {
-                        result = await api.registerExtraClass(classId);
+                        result = await api.registerExtraClass(classId, signal);
+                    } else if (group.type === 'improvement') {
+                        result = await api.registerImprovementClass(classId, signal);
                     } else {
-                        result = await api.registerMainClass(classId);
+                        result = await api.registerMainClass(classId, signal);
                     }
                 } catch (err) {
-                    result = { success: false, message: err.message || 'Lỗi kết nối' };
+                    result = { success: false, message: err.message || 'Lỗi kết nối', isNetworkError: true };
                 }
 
-                if (result && result.success) {
+                if (!_step2AutoRegisterRunning || signal.aborted || result?.isAborted) break;
+
+                const alreadyRegistered = !result?.success && isAlreadyRegisteredMessage(result?.message);
+
+                if (result && (result.success || alreadyRegistered)) {
+                    consecutiveTransientErr = 0;
                     group.status = 'success';
                     group.successfulClassId = String(classId);
-                    const succMsg = `✓ Đã đăng ký thành công lớp ${classId}! (Tự động loại bỏ khỏi hàng đợi)`;
+                    const succMsg = result.success
+                        ? `✓ Đã đăng ký thành công lớp ${classId}! (Đã loại cả lớp dự phòng khỏi hàng đợi)`
+                        : `✓ Môn học đã được đăng ký (${classId})! (Đã loại khỏi hàng đợi)`;
                     group.currentMsg = succMsg;
                     updateCourseSpamMsg(group.maHocPhan, succMsg, '#15803d', true);
-                    
-                    // Thông báo âm thanh & Toast
+
                     if (typeof playSuccessSound === 'function') playSuccessSound();
-                    showToast(`🎉 THÀNH CÔNG: [${group.maHocPhan}] ${group.tenHocPhan} đã vào lớp ${classId}! Tự động loại môn này khỏi vòng spam.`, 'success');
-                    addStep2ModalLog(`🎉 THÀNH CÔNG: [${group.maHocPhan}] ${group.tenHocPhan} đã vào lớp ${classId}! Đã loại khỏi danh sách spam.`, 'success');
-                    
+                    showToast(`🎉 HOÀN TẤT: [${group.maHocPhan}] ${group.tenHocPhan} (Lớp ${classId})!`, 'success');
+                    addStep2ModalLog(`🎉 HOÀN TẤT: [${group.maHocPhan}] ${group.tenHocPhan} tại lớp ${classId}! Tự động bỏ qua các lớp dự phòng cùng môn.`, 'success');
+
                     if (typeof updateRegisteredSchedules === 'function') updateRegisteredSchedules();
                     if (typeof loadRegisteredCourses === 'function') loadRegisteredCourses();
-                    
-                    // Ngắt môn này ngay để chuyển sang spam các môn tiếp theo còn lại
                     break;
-                } else {
-                    const rawMsg = (result && result.message) ? result.message : 'Chưa có chỗ';
-                    const failMsg = `Lớp ${classId}: ${rawMsg}`;
-                    group.currentMsg = failMsg;
-                    updateCourseSpamMsg(group.maHocPhan, failMsg, '#dc2626');
-                    addStep2ModalLog(`❌ [${group.maHocPhan}] Lớp ${classId}: ${rawMsg}`, 'error');
                 }
 
-                // Delay ngẫu nhiên giữa các request
-                const delayMs = getRandomSpamDelay();
-                await new Promise(r => setTimeout(r, delayMs));
+                if (result?.isUnauthorized) {
+                    addStep2ModalLog('⚠️ Phiên đăng nhập hết hạn! Đang tự động đăng nhập lại...', 'warning');
+                    const relogged = await api.tryAutoRelogin();
+                    if (!_step2AutoRegisterRunning || signal.aborted) break;
+                    if (relogged) {
+                        addStep2ModalLog('✅ Đã làm mới phiên đăng nhập! Tiếp tục spam...', 'success');
+                        continue;
+                    }
+                    addStep2ModalLog('❌ Không thể tự đăng nhập lại (sai tài khoản/mật khẩu). Dừng spam.', 'error');
+                    abortedForAuth = true;
+                    _step2AutoRegisterRunning = false;
+                    break;
+                }
+
+                if (result?.isRateLimit || result?.isServerError || result?.isNetworkError) {
+                    consecutiveTransientErr++;
+                    const backoffMs = Math.min(1500 + consecutiveTransientErr * 500, 5000);
+                    const rawMsg = result.message || 'Cổng trường quá tải';
+                    updateCourseSpamMsg(group.maHocPhan, `Tạm nghẽn (${rawMsg}), chờ ${backoffMs}ms...`, '#d97706');
+                    addStep2ModalLog(`⚠️ [${group.maHocPhan}] ${rawMsg} — tự động chờ ${backoffMs}ms rồi tiếp tục...`, 'warning');
+                    const ok = await _sleepWithAbort(backoffMs, signal);
+                    if (!ok || !_step2AutoRegisterRunning) break;
+                    continue;
+                }
+
+                // Không bao giờ dừng sớm với "Lớp học phần không cho phép đăng ký", "Lớp học phần đã đầy", "Chưa đến thời gian đăng ký", "Trùng lịch học"...
+                consecutiveTransientErr = 0;
+                const rawMsg = (result && result.message) ? result.message : 'Chưa mở / chưa có chỗ';
+                const failMsg = `Lớp ${classId}: ${rawMsg}`;
+                group.currentMsg = failMsg;
+                updateCourseSpamMsg(group.maHocPhan, failMsg, '#dc2626');
+                addStep2ModalLog(`❌ [${group.maHocPhan}] Lớp ${classId}: ${rawMsg}`, 'error');
+
+                if (_step2AutoRegisterRunning && !signal.aborted) {
+                    const delayMs = getRandomSpamDelay();
+                    const ok = await _sleepWithAbort(delayMs, signal);
+                    if (!ok || !_step2AutoRegisterRunning) break;
+                }
             }
 
             if (group.status !== 'success') {
                 group.status = 'waiting';
             }
+            if (abortedForAuth) break;
         }
 
-        // Delay ngẫu nhiên giữa các vòng lặp
-        if (_step2AutoRegisterRunning && _activeCourseGroups.some(g => g.status !== 'success')) {
+        if (abortedForAuth) break;
+
+        if (_step2AutoRegisterRunning && !signal.aborted && _activeCourseGroups.some(g => g.status !== 'success')) {
             const loopDelay = getRandomSpamDelay();
-            await new Promise(r => setTimeout(r, loopDelay));
+            const ok = await _sleepWithAbort(loopDelay, signal);
+            if (!ok || !_step2AutoRegisterRunning) break;
         }
     }
 
     _step2AutoRegisterRunning = false;
+    _step2AbortController = null;
     if (stopBtn) stopBtn.style.display = 'none';
 
-    const allSuccess = _activeCourseGroups.every(g => g.status === 'success');
+    const allSuccess = _activeCourseGroups.length > 0 && _activeCourseGroups.every(g => g.status === 'success');
     if (allSuccess) {
         if (bottomStatusEl) {
-            bottomStatusEl.innerHTML = '<span style="color: #15803d;">🎉 ĐÃ ĐĂNG KÝ THÀNH CÔNG TẤT CẢ CÁC MÔN HỌC!</span>';
+            bottomStatusEl.style.color = '#15803d';
+            bottomStatusEl.textContent = '🎉 ĐÃ ĐĂNG KÝ THÀNH CÔNG TẤT CẢ CÁC MÔN HỌC!';
         }
         addStep2ModalLog('🏆 CHÚC MỪNG! ĐÃ ĐĂNG KÝ THÀNH CÔNG TOÀN BỘ DANH SÁCH MÔN HỌC!', 'success');
     } else {
         if (bottomStatusEl) {
-            bottomStatusEl.innerHTML = '<span style="color: #475569;">Đã tạm dừng spam</span>';
+            bottomStatusEl.style.color = '#475569';
+            bottomStatusEl.textContent = 'Đã tạm dừng spam';
         }
         if (retryBtn) retryBtn.style.display = 'inline-block';
-        addStep2ModalLog(`⚠️ Đã dừng spam. Bấm "Tiếp tục spam" để tiếp tục săn slot.`, 'warning');
+        addStep2ModalLog('⚠️ Đã dừng spam. Bấm "Tiếp tục spam" để tiếp tục săn slot.', 'warning');
     }
 }
 
 function stopStep2AutoRegister() {
     _step2AutoRegisterRunning = false;
+    if (_step2AbortController) {
+        try { _step2AbortController.abort(); } catch (_) { }
+        _step2AbortController = null;
+    }
     addStep2ModalLog('🛑 Đã nhận lệnh dừng spam từ người dùng.', 'warning');
     const stopBtn = document.getElementById('step2-modal-stop-btn');
     if (stopBtn) stopBtn.style.display = 'none';
@@ -3942,46 +4154,87 @@ function updateTime() {
     document.getElementById('status-time').textContent = timeStr;
 }
 
+function _redactAppSecrets(input) {
+    let text = String(input ?? '');
+    text = text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
+    text = text.replace(/(["']?(?:password|token|accessKey|key)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, '$1[REDACTED]');
+    try {
+        if (typeof api !== 'undefined' && api) {
+            if (api.token && api.token.length >= 6) {
+                text = text.split(api.token).join('[REDACTED]');
+            }
+            const accessKey = typeof api.getAccessKey === 'function' ? api.getAccessKey() : '';
+            if (accessKey && accessKey.length >= 4) {
+                text = text.split(accessKey).join('[REDACTED]');
+            }
+        }
+    } catch (_) { }
+    return text;
+}
+
 function addLog(containerId, message, type = 'info') {
     const container = document.getElementById(containerId);
+    if (!container) return;
     const logEntry = document.createElement('div');
     logEntry.className = `log-entry log-${type}`;
-    logEntry.innerHTML = `
-        <span class="log-time">[${new Date().toLocaleTimeString('vi-VN')}]</span>
-        <span class="log-message">${message}</span>
-    `;
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'log-time';
+    timeSpan.textContent = `[${new Date().toLocaleTimeString('vi-VN')}] `;
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'log-message';
+    msgSpan.textContent = _redactAppSecrets(message);
+
+    logEntry.appendChild(timeSpan);
+    logEntry.appendChild(msgSpan);
     container.appendChild(logEntry);
     container.scrollTop = container.scrollHeight;
 }
 
 function showToast(message, type = 'info') {
+    if (typeof document === 'undefined') return;
     let container = document.getElementById('toast-container');
-    if (!container) {
+    if (!container && document.body) {
         container = document.createElement('div');
         container.id = 'toast-container';
         container.className = 'toast-container';
         document.body.appendChild(container);
     }
+    if (!container) return;
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}`;
     const icon = type === 'success' ? '✓' : (type === 'error' ? '❌' : (type === 'warning' ? '⚠️' : 'ℹ️'));
-    toast.innerHTML = `
-        <span class="toast-icon">${icon}</span>
-        <span class="toast-message">${message}</span>
-    `;
+
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'toast-icon';
+    iconSpan.textContent = icon;
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'toast-message';
+    msgSpan.textContent = _redactAppSecrets(message);
+
+    toast.appendChild(iconSpan);
+    toast.appendChild(msgSpan);
     container.appendChild(toast);
 
-    requestAnimationFrame(() => toast.classList.add('show'));
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => toast.classList.add('show'));
+    } else {
+        toast.classList.add('show');
+    }
     setTimeout(() => {
         toast.classList.remove('show');
-        setTimeout(() => toast.remove(), 300);
+        setTimeout(() => { if (toast.remove) toast.remove(); }, 300);
     }, 4000);
 }
 
 function playSuccessSound() {
-    // Simple beep using Web Audio API
     try {
-        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        if (typeof window === 'undefined') return;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const audioContext = new AudioCtx();
         const oscillator = audioContext.createOscillator();
         const gainNode = audioContext.createGain();
 
@@ -3992,8 +4245,7 @@ function playSuccessSound() {
         oscillator.type = 'sine';
         gainNode.gain.value = 0.3;
 
-        // Render schedule if switched to future schedule tab
-        if (tab === 'future-schedule') {
+        if (currentTab === 'future-schedule') {
             updateRegisteredSchedules().then(() => {
                 renderVisualTimetable();
             });
@@ -4007,172 +4259,9 @@ function playSuccessSound() {
             oscillator.stop();
             audioContext.close();
         }, 200);
-    } catch (e) {
-        console.log('Could not play sound');
-    }
+    } catch (_) { }
 }
-
-// ==================== Events (Tab 8) ====================
-function getEventData() {
-    const eventId = document.getElementById('event-id-input').value.trim();
-    const dateId = document.getElementById('event-date-id-input').value.trim();
-    if (!eventId) {
-        showToast('Vui lòng nhập ID sự kiện', 'error');
-        return null;
-    }
-    return { eventId, dateId: dateId || null };
-}
-
-async function handleRegisterEvent() {
-    const data = getEventData();
-    if (!data) return;
-
-    const { eventId, dateId } = data;
-    const dateStr = dateId ? `/${dateId}` : '';
-
-    updateStatus(`Đang đăng ký sự kiện ${eventId}${dateStr}...`);
-    addLog('event-log', `Đang đăng ký sự kiện ID: ${eventId}${dateStr}...`, 'info');
-
-    const result = await api.registerEvent(eventId, dateId);
-
-    if (result.success) {
-        addLog('event-log', `✅ Sự kiện ${eventId}${dateStr}: ${result.message}`, 'success');
-        showToast(result.message, 'success');
-    } else {
-        addLog('event-log', `❌ Sự kiện ${eventId}${dateStr}: ${result.message}`, 'error');
-        showToast(result.message, 'error');
-    }
-    updateStatus('Sẵn sàng');
-}
-
-async function handleCancelEvent() {
-    const data = getEventData();
-    if (!data) return;
-
-    const { eventId } = data;
-
-    if (!confirm(`Bạn có chắc muốn hủy đăng ký sự kiện ID: ${eventId}?`)) return;
-
-    updateStatus(`Đang hủy đăng ký sự kiện ${eventId}...`);
-    addLog('event-log', `Đang hủy đăng ký sự kiện ID: ${eventId}...`, 'info');
-
-    const result = await api.cancelEvent(eventId);
-
-    if (result.success) {
-        addLog('event-log', `✅ Sự kiện ${eventId}: ${result.message}`, 'success');
-        showToast(result.message, 'success');
-    } else {
-        addLog('event-log', `❌ Sự kiện ${eventId}: ${result.message}`, 'error');
-        showToast(result.message, 'error');
-    }
-    updateStatus('Sẵn sàng');
-}
-
-function clearEventLog() {
-    document.getElementById('event-log').innerHTML = '';
-}
-
-// ==================== Auto Event (Background Backend) ====================
-let eventAutoRunning = false;
-let eventAutoTimeout = null;
-
-function toggleAutoEvent() {
-    if (eventAutoRunning) {
-        stopAutoEvent();
-    } else {
-        startAutoEvent();
-    }
-}
-
-async function stopAutoEvent() {
-    stopAutoEventLocally();
-    addLog('event-log', '🛑 Đã dừng Auto Sự kiện', 'warning');
-}
-
-function stopAutoEventLocally() {
-    eventAutoRunning = false;
-    if (eventAutoTimeout) {
-        clearInterval(eventAutoTimeout);
-        eventAutoTimeout = null;
-    }
-    const btn = document.getElementById('event-auto-btn');
-    if (btn) {
-        btn.innerHTML = '▶ Bắt đầu Auto';
-        btn.className = 'btn btn-primary';
-    }
-    updateStatus('Sẵn sàng');
-}
-
-async function startAutoEvent() {
-    const data = getEventData();
-    if (!data) return;
-
-    const retries = parseInt(document.getElementById('event-retry-input').value) || 100;
-    const delayMin = parseInt(document.getElementById('event-delay-min-input').value) || 50;
-    const delayMax = parseInt(document.getElementById('event-delay-max-input').value) || 100;
-    const timerInput = document.getElementById('event-timer-input').value;
-
-    let targetTimeStr = null;
-    if (timerInput) {
-        const now = new Date();
-        const [hours, minutes, seconds] = timerInput.split(':').map(Number);
-        const targetTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, seconds || 0);
-
-        if (targetTime <= now) {
-            targetTime.setDate(targetTime.getDate() + 1); // Tomorrow
-        }
-        targetTimeStr = targetTime.toISOString();
-    }
-
-    const btn = document.getElementById('event-auto-btn');
-    if (btn) {
-        btn.innerHTML = '⏹ Dừng Auto ngầm';
-        btn.className = 'btn btn-danger';
-    }
-    eventAutoRunning = true;
-
-    if (targetTimeStr) {
-        addLog('event-log', `⏳ Đang đợi đến ${new Date(targetTimeStr).toLocaleTimeString('vi-VN')} để bắt đầu...`, 'info');
-        updateStatus('Đang chờ hẹn giờ...');
-        const waitTime = new Date(targetTimeStr).getTime() - Date.now();
-        eventAutoTimeout = setTimeout(() => runLocalEventLoop(data.eventId, data.dateId, retries, delayMin, delayMax), waitTime);
-    } else {
-        runLocalEventLoop(data.eventId, data.dateId, retries, delayMin, delayMax);
-    }
-}
-
-async function runLocalEventLoop(eventId, dateId, retries, delayMin, delayMax) {
-    updateStatus('Đang chạy auto...');
-    addLog('event-log', `🚀 Bắt đầu Auto Sự kiện: ID ${eventId} (${retries} lượt)`, 'info');
-
-    for (let i = 0; i < retries; i++) {
-        if (!eventAutoRunning) return;
-        addLog('event-log', `🔄 Lượt ${i + 1}/${retries}...`, 'info');
-
-        const result = await api.registerEvent(eventId, dateId);
-
-        if (result.success && !result.message.toLowerCase().includes('không thành công') && !result.message.toLowerCase().includes('lỗi')) {
-            addLog('event-log', `✅ THÀNH CÔNG: ${result.message}`, 'success');
-            showToast('Đăng ký sự kiện thành công!', 'success');
-            if (typeof playSuccessSound === 'function') playSuccessSound();
-            stopAutoEventLocally();
-            return;
-        } else {
-            addLog('event-log', `❌ Thất bại: ${result.message}`, 'error');
-        }
-
-        if (i < retries - 1 && eventAutoRunning) {
-            const currentDelay = Math.floor(Math.random() * (delayMax - delayMin + 1)) + delayMin;
-            addLog('event-log', `⏳ Đợi ${currentDelay}ms...`, 'warning');
-            await new Promise(resolve => setTimeout(resolve, currentDelay));
-        }
-    }
-
-    if (eventAutoRunning) {
-        addLog('event-log', '🛑 Đã hoàn thành tất cả lượt thử', 'warning');
-        stopAutoEventLocally();
-    }
-}
+// Events functionality is provided by /js/events.js
 
 // ==================== Future Schedule Planner ====================
 let previewClasses = [];
@@ -4655,3 +4744,26 @@ function renderVisualTimetable() {
 
 function renderFutureScheduleList() { }
 
+
+
+if (typeof globalThis !== 'undefined') {
+    Object.assign(globalThis, {
+        isAlreadyRegisteredMessage,
+        saveRegisterFormState,
+        restoreRegisterFormState,
+        startAutoRegister,
+        runLocalRegisterLoop,
+        stopAutoRegister,
+        stopAutoRegisterLocally,
+        runStep2LiveAutoRegister,
+        stopStep2AutoRegister,
+        getRandomSpamDelay,
+        setSpamDelay,
+        showDashboard,
+        switchTab,
+        addLog,
+        showToast,
+        _setActiveCourseGroupsForTest(groups) { _activeCourseGroups = groups; },
+        _getActiveCourseGroupsForTest() { return _activeCourseGroups; }
+    });
+}

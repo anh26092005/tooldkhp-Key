@@ -108,15 +108,18 @@ func PostAutoStart(c *gin.Context) {
 		classIDStrings[i] = fmt.Sprintf("%v", id)
 	}
 
-	// Defaults
-	if reqBody.Loop <= 0 {
-		reqBody.Loop = 1
+	// Defaults (Loop = 0 nghĩa là spam liên tục đến khi đăng ký thành công)
+	if reqBody.Loop < 0 {
+		reqBody.Loop = 0
 	}
 	if reqBody.Delay <= 0 {
-		reqBody.Delay = 50
+		reqBody.Delay = 360
 	}
 	if reqBody.DelayMax <= 0 {
-		reqBody.DelayMax = 100
+		reqBody.DelayMax = 560
+	}
+	if reqBody.DelayMax < reqBody.Delay {
+		reqBody.DelayMax = reqBody.Delay
 	}
 	if reqBody.Type == "" {
 		reqBody.Type = "main"

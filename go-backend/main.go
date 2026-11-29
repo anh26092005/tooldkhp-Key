@@ -151,10 +151,11 @@ func setupRouter() *gin.Engine {
 	// Gateway route (obfuscated proxy)
 	r.POST("/api/gateway", handlers.GatewayHandler)
 
-	// Proxy routes (/api/dkhp/*, /api/dkhpdk/*, /api/eventWeb/*)
+	// Proxy routes (/api/dkhp/*, /api/dkhpdk/*, /api/eventWeb/*, /api/notification/*)
 	r.Any("/api/dkhp/*path", handlers.ProxyHandler)
 	r.Any("/api/dkhpdk/*path", handlers.ProxyHandler)
 	r.Any("/api/eventWeb/*path", handlers.ProxyHandler)
+	r.Any("/api/notification/*path", handlers.ProxyHandler)
 
 	// ===== Redirect routes =====
 	r.GET("/event", func(c *gin.Context) {

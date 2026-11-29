@@ -43,15 +43,18 @@ func PostAutoEventStart(c *gin.Context) {
 		}
 	}
 
-	// Defaults
-	if reqBody.Retries <= 0 {
-		reqBody.Retries = 10
+	// Defaults (Retries = 0 nghĩa là săn vé liên tục đến khi đăng ký thành công)
+	if reqBody.Retries < 0 {
+		reqBody.Retries = 0
 	}
 	if reqBody.DelayMin <= 0 {
-		reqBody.DelayMin = 50
+		reqBody.DelayMin = 360
 	}
 	if reqBody.DelayMax <= 0 {
-		reqBody.DelayMax = 100
+		reqBody.DelayMax = 560
+	}
+	if reqBody.DelayMax < reqBody.DelayMin {
+		reqBody.DelayMax = reqBody.DelayMin
 	}
 
 	session := &models.AutoEventSession{
@@ -69,9 +72,9 @@ func PostAutoEventStart(c *gin.Context) {
 	services.AutoEventSessions.Store(sessionID, session)
 
 	if reqBody.TargetTime != "" {
-		services.ScheduleAutoEvent(token, reqBody.EventID, reqBody.DateID, reqBody.Retries, reqBody.DelayMin, reqBody.DelayMax, reqBody.TargetTime, session)
+		services.ScheduleAutoEvent(token, reqBody.EventID, reqBody.DateID, reqBody.ObjectID, reqBody.EventTitle, reqBody.Retries, reqBody.DelayMin, reqBody.DelayMax, reqBody.TargetTime, session)
 	} else {
-		services.RunAutoEvent(token, reqBody.EventID, reqBody.DateID, reqBody.Retries, reqBody.DelayMin, reqBody.DelayMax, session)
+		services.RunAutoEvent(token, reqBody.EventID, reqBody.DateID, reqBody.ObjectID, reqBody.EventTitle, reqBody.Retries, reqBody.DelayMin, reqBody.DelayMax, session)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Đã bắt đầu tiến trình auto sự kiện ngầm"})

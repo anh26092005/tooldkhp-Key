@@ -132,6 +132,19 @@ func GatewayHandler(c *gin.Context) {
 	if !strings.HasPrefix(endpoint, "/") {
 		endpoint = "/" + endpoint
 	}
+	pathOnly := strings.SplitN(endpoint, "?", 2)[0]
+	if strings.ContainsAny(pathOnly, "\\#%") || strings.Contains(endpoint, "#") ||
+		!(strings.HasPrefix(pathOnly, "/dkhp/") || strings.HasPrefix(pathOnly, "/dkhpdk/") ||
+			strings.HasPrefix(pathOnly, "/eventWeb/") || strings.HasPrefix(pathOnly, "/notification/")) {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Endpoint không hợp lệ"})
+		return
+	}
+	for _, seg := range strings.Split(pathOnly, "/") {
+		if seg == "." || seg == ".." {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Endpoint không hợp lệ"})
+			return
+		}
+	}
 	targetURL := config.PortalBaseURL + endpoint
 
 	var bodyReader io.Reader

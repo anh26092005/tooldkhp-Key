@@ -137,7 +137,9 @@ func (s *AutoRegisterSession) DrainLogs() []LogEntry {
 // AutoEventRequest là payload bắt đầu auto sự kiện
 type AutoEventRequest struct {
 	EventID    interface{} `json:"eventId"`
+	EventTitle string      `json:"eventTitle,omitempty"`
 	DateID     interface{} `json:"dateId,omitempty"`
+	ObjectID   interface{} `json:"objectId,omitempty"`
 	Retries    int         `json:"retries"`
 	DelayMin   int         `json:"delayMin"`
 	DelayMax   int         `json:"delayMax"`

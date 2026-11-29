@@ -90,7 +90,7 @@ export async function onRequest(context) {
         const method = String(payload.method || 'GET').toUpperCase();
         const endpoint = typeof payload.endpoint === 'string' ? payload.endpoint : '';
         if (!['GET', 'POST', 'PUT', 'DELETE'].includes(method) ||
-            !/^\/(dkhp|dkhpdk|eventWeb)\//.test(endpoint) ||
+            !/^\/(dkhp|dkhpdk|eventWeb|notification)\//.test(endpoint) ||
             /[\\#%]/.test(endpoint.split('?')[0]) || endpoint.includes('#') ||
             endpoint.split('?')[0].split('/').some(part => part === '.' || part === '..')) {
             return jsonResponse({ success: false, message: 'Endpoint không hợp lệ' }, 400);
@@ -188,7 +188,7 @@ export async function onRequest(context) {
             keyData.revoked = true;
             keyData.violation = `Kích hoạt bởi ${keyData.studentId || keyData.deviceId || 'không rõ'}; phát hiện ${studentId || deviceId} lúc ${new Date().toISOString()}`;
             await env.DKHP_KEYS.put(key, JSON.stringify(keyData));
-            return jsonResponse({ allowed: false, revoked: true, message: 'Phát hiện dùng key trên tài khoản khác. Key đã bị thu hồi, admin đã được thông báo.' });
+            return jsonResponse({ allowed: false, revoked: true, message: 'Phát hiện dùng key trên tài khoản khác. Key đã bị thu hồi.' });
         }
         keyData.usageCount = (keyData.usageCount || 0) + 1;
         keyData.lastUsed = new Date().toISOString();
@@ -220,47 +220,47 @@ export async function onRequest(context) {
 
         const created = [];
         for (let i = 0; i < count; i++) {
-        let newKey;
-        if (customKey && customKey.trim() !== '') {
-            newKey = customKey.trim().toUpperCase();
-            // Check if key already exists
-            const existing = await env.DKHP_KEYS.get(newKey);
-            if (existing) {
-                return jsonResponse({ success: false, message: 'Key này đã tồn tại, vui lòng chọn tên khác' });
-            }
-        } else {
-            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-            let attempts = 0;
-            do {
-                newKey = 'DKHP-';
-                for (let i = 0; i < 4; i++) newKey += chars.charAt(Math.floor(Math.random() * chars.length));
-                newKey += '-';
-                for (let i = 0; i < 4; i++) newKey += chars.charAt(Math.floor(Math.random() * chars.length));
-                
+            let newKey;
+            if (customKey && customKey.trim() !== '') {
+                newKey = customKey.trim().toUpperCase();
+                // Check if key already exists
                 const existing = await env.DKHP_KEYS.get(newKey);
-                if (!existing) break;
-                attempts++;
-            } while (attempts < 10);
+                if (existing) {
+                    return jsonResponse({ success: false, message: 'Key này đã tồn tại, vui lòng chọn tên khác' });
+                }
+            } else {
+                const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+                let attempts = 0;
+                do {
+                    newKey = 'DKHP-';
+                    for (let i = 0; i < 4; i++) newKey += chars.charAt(Math.floor(Math.random() * chars.length));
+                    newKey += '-';
+                    for (let i = 0; i < 4; i++) newKey += chars.charAt(Math.floor(Math.random() * chars.length));
 
-            if (attempts >= 10) {
-                return jsonResponse({ success: false, message: 'Không thể tạo key duy nhất' });
+                    const existing = await env.DKHP_KEYS.get(newKey);
+                    if (!existing) break;
+                    attempts++;
+                } while (attempts < 10);
+
+                if (attempts >= 10) {
+                    return jsonResponse({ success: false, message: 'Không thể tạo key duy nhất' });
+                }
             }
-        }
 
-        const now = new Date();
-        const keyData = {
-            key: newKey,
-            keyType,
-            binding: keyType === 'shared' ? 'shared' : 'student',
-            createdAt: now.toISOString(),
-            duration,
-            expiresAt: null, // Calculated on first activation
-            deviceId: null,
-            usageCount: 0
-        };
+            const now = new Date();
+            const keyData = {
+                key: newKey,
+                keyType,
+                binding: keyType === 'shared' ? 'shared' : 'student',
+                createdAt: now.toISOString(),
+                duration,
+                expiresAt: null, // Calculated on first activation
+                deviceId: null,
+                usageCount: 0
+            };
 
-        await env.DKHP_KEYS.put(newKey, JSON.stringify(keyData));
-        created.push(keyData);
+            await env.DKHP_KEYS.put(newKey, JSON.stringify(keyData));
+            created.push(keyData);
         }
         return jsonResponse({ success: true, key: created[0], keys: created, message: `Đã tạo thành công ${created.length} key` });
     }
@@ -336,9 +336,9 @@ export async function onRequest(context) {
 
     // ==================== Intercept Node.js only routes ====================
     if (pathStr.startsWith('registration/') || pathStr.startsWith('events/')) {
-        return jsonResponse({ 
-            success: false, 
-            message: 'Tính năng chạy ngầm (Server-side) chỉ hỗ trợ trên Render hoặc khi dùng bản .EXE. Trên Cloudflare, vui lòng giữ mở tab trình duyệt để hệ thống đếm ngược trực tiếp.' 
+        return jsonResponse({
+            success: false,
+            message: 'Tính năng chạy ngầm (Server-side) chỉ hỗ trợ trên Render hoặc khi dùng bản .EXE. Trên Cloudflare, vui lòng giữ mở tab trình duyệt để hệ thống đếm ngược trực tiếp.'
         });
     }
 

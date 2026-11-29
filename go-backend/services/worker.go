@@ -13,6 +13,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +22,83 @@ import (
 // AutoRegisterSessions lưu trữ tất cả phiên đăng ký tự động (thread-safe)
 var AutoRegisterSessions sync.Map // map[string]*models.AutoRegisterSession
 
+var (
+	reCourseAlreadyRegistered = regexp.MustCompile(`(?:môn học|môn|học phần|lớp học phần|lớp)\s+(?:này\s+|đó\s+)?đã\s+(?:được\s+)?đăng ký`)
+	reStudentAlreadyReg       = regexp.MustCompile(`(?:sinh viên|bạn)\s+đã\s+đăng ký`)
+	rePrefixAlreadyReg        = regexp.MustCompile(`^đã\s+(?:được\s+)?đăng ký\s+(?:môn|học phần|lớp|trước đó)`)
+	reMultiSpaces             = regexp.MustCompile(`\s+`)
+)
+
+// IsAlreadyRegisteredMessage kiểm tra chính xác thông báo từ Portal xác nhận môn/lớp ĐÃ ĐƯỢC ĐĂNG KÝ.
+// Tuyệt đối trả false với các lỗi tạm thời / nghiệp vụ như:
+// "Lớp học phần không cho phép đăng ký", "Lớp học phần đã đầy", "Chưa đến thời gian đăng ký", "Trùng lịch học"...
+func IsAlreadyRegisteredMessage(message string) bool {
+	norm := strings.ToLower(strings.TrimSpace(message))
+	if norm == "" {
+		return false
+	}
+	norm = reMultiSpaces.ReplaceAllString(norm, " ")
+
+	disallowedSubstrings := []string{
+		"không cho phép",
+		"chưa cho phép",
+		"không được phép",
+		"chưa mở",
+		"đã khóa",
+		"đã đầy",
+		"hết chỗ",
+		"quá sĩ số",
+		"đủ sĩ số",
+		"chưa đến thời gian",
+		"ngoài thời gian",
+		"hết thời gian",
+		"chưa tới giờ",
+		"trùng lịch",
+		"trùng thời khóa biểu",
+		"trùng tiết",
+		"xung đột",
+		"không thành công",
+		"không thể đăng ký",
+		"chưa đăng ký",
+		"hủy đăng ký",
+	}
+	for _, sub := range disallowedSubstrings {
+		if strings.Contains(norm, sub) {
+			return false
+		}
+	}
+
+	if strings.Contains(norm, "already registered") || strings.Contains(norm, "already enrolled") {
+		return true
+	}
+
+	return reCourseAlreadyRegistered.MatchString(norm) ||
+		reStudentAlreadyReg.MatchString(norm) ||
+		rePrefixAlreadyReg.MatchString(norm)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func isRegisterSessionActive(session *models.AutoRegisterSession) bool {
+	session.Mu.Lock()
+	defer session.Mu.Unlock()
+	return session.Active
+}
+
 // StartAutoRegistration khởi tạo và chạy worker đăng ký tự động
 func StartAutoRegistration(session *models.AutoRegisterSession) {
-	// Chọn HTTP client (có proxy hoặc mặc định)
 	client := DefaultClient
 	if session.ProxyURL != "" {
 		proxyClient, err := NewHTTPClientWithProxy(session.ProxyURL)
@@ -35,13 +110,16 @@ func StartAutoRegistration(session *models.AutoRegisterSession) {
 		}
 	}
 
+	session.Mu.Lock()
 	if session.Status == "waiting" {
-		// Đã có target time, chờ trước rồi chạy
+		session.Mu.Unlock()
 		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	session.CancelFunc = cancel
+	session.Mu.Unlock()
 
-	// Chạy worker trong goroutine
-	go runAutoRegistrationWorker(client, session)
+	go runAutoRegistrationWorker(ctx, client, session)
 }
 
 // ScheduleAutoRegistration hẹn giờ rồi chạy worker
@@ -57,14 +135,16 @@ func ScheduleAutoRegistration(session *models.AutoRegisterSession, targetTimeStr
 		}
 	}
 
-	// Đồng bộ giờ với server trường
 	offset := SyncTimeOffset(client)
 	session.AddLog(fmt.Sprintf("⏳ Máy bạn lệch %ds so với giờ chuẩn. Hệ thống đã tự động bù giờ!", int(offset.Seconds())), "warning")
 
 	waitDuration, err := CalculateWaitDuration(targetTimeStr, offset)
 	if err != nil {
 		session.AddLog(fmt.Sprintf("❌ Lỗi parse thời gian hẹn: %s", err), "error")
+		session.Mu.Lock()
 		session.Status = "finished"
+		session.Active = false
+		session.Mu.Unlock()
 		return
 	}
 
@@ -76,91 +156,119 @@ func ScheduleAutoRegistration(session *models.AutoRegisterSession, targetTimeStr
 	session.Mu.Unlock()
 
 	go func() {
-		select {
-		case <-time.After(waitDuration):
-			session.Mu.Lock()
-			if session.Active {
-				session.Status = "running"
-				session.Mu.Unlock()
-				runAutoRegistrationWorker(client, session)
-			} else {
-				session.Mu.Unlock()
-			}
-		case <-ctx.Done():
+		if !sleepWithContext(ctx, waitDuration) {
 			log.Printf("[AutoDKHP][%s] Timer đã bị hủy", session.SessionID)
+			return
+		}
+		session.Mu.Lock()
+		if session.Active {
+			session.Status = "running"
+			session.Mu.Unlock()
+			runAutoRegistrationWorker(ctx, client, session)
+		} else {
+			session.Mu.Unlock()
 		}
 	}()
 }
 
-// runAutoRegistrationWorker là vòng lặp chính của engine đăng ký
-func runAutoRegistrationWorker(client *http.Client, session *models.AutoRegisterSession) {
+// runAutoRegistrationWorker là vòng lặp chính của engine đăng ký.
+// Chỉ dừng một lớp/môn khi:
+// 1. Đăng ký thành công (success == true)
+// 2. Portal xác nhận môn/lớp đã được đăng ký (IsAlreadyRegisteredMessage == true)
+// 3. Người dùng bấm Dừng / lỗi tài khoản-mật khẩu không thể đăng nhập lại.
+func runAutoRegistrationWorker(ctx context.Context, client *http.Client, session *models.AutoRegisterSession) {
+	session.Mu.Lock()
 	currentToken := session.Token
+	regType := session.Type
+	maxLoop := session.Loop
+	delay := session.Delay
+	delayMax := session.DelayMax
+	initialList := append([]string(nil), session.PendingClassIDs...)
+	session.Mu.Unlock()
 
-	// Xác định URL API dựa trên type
-	var registerBaseURL string
-	switch session.Type {
-	case "extra":
-		registerBaseURL = config.PortalBaseURL + "/dkhpdk/dangKyLopHocPhan"
-	default: // main, improvement
-		registerBaseURL = config.PortalBaseURL + "/dkhp/dangKyLopHocPhan"
+	if delay <= 0 {
+		delay = 360
+	}
+	if delayMax < delay {
+		delayMax = delay
 	}
 
-	session.AddLog(
-		fmt.Sprintf("🚀 Bắt đầu tiến trình ĐKHP ngầm: %d môn (%s) - Tối đa %d lượt",
-			len(session.PendingClassIDs),
-			strings.Join(session.PendingClassIDs, ", "),
-			session.Loop),
-		"info",
-	)
-	session.AddLog("🛡️ Tự phục hồi: Đã bật Auto Re-login khi đứt phiên & chống mất lượt khi cổng trường quá tải.", "info")
+	registerBaseURL := config.PortalBaseURL + "/dkhp/dangKyLopHocPhan"
+	if regType == "extra" {
+		registerBaseURL = config.PortalBaseURL + "/dkhpdk/dangKyLopHocPhan"
+	}
 
-	currentIteration := 0
-
-	for currentIteration < session.Loop && session.Active && len(session.PendingClassIDs) > 0 {
-		session.Mu.Lock()
-		pendingCount := len(session.PendingClassIDs)
-		session.Mu.Unlock()
-
+	unlimited := maxLoop <= 0
+	if unlimited {
 		session.AddLog(
-			fmt.Sprintf("===== Lượt thử %d/%d (Còn %d môn cần ĐK) =====", currentIteration+1, session.Loop, pendingCount),
+			fmt.Sprintf("🚀 Bắt đầu tiến trình ĐKHP ngầm: %d lớp (%s) - Spam liên tục đến khi đăng ký xong",
+				len(initialList),
+				strings.Join(initialList, ", ")),
 			"info",
 		)
+	} else {
+		session.AddLog(
+			fmt.Sprintf("🚀 Bắt đầu tiến trình ĐKHP ngầm: %d lớp (%s) - Tối đa %d lượt",
+				len(initialList),
+				strings.Join(initialList, ", "),
+				maxLoop),
+			"info",
+		)
+	}
+	session.AddLog("🛡️ Tự phục hồi: Đã bật Auto Re-login khi đứt phiên & không dừng sớm trước lỗi cổng trường.", "info")
 
+	currentIteration := 0
+	consecutiveServerErr := 0
+
+	for (unlimited || currentIteration < maxLoop) && isRegisterSessionActive(session) && ctx.Err() == nil {
 		session.Mu.Lock()
-		currentBatch := make([]string, len(session.PendingClassIDs))
+		pendingCount := len(session.PendingClassIDs)
+		if pendingCount == 0 {
+			session.Mu.Unlock()
+			break
+		}
+		currentBatch := make([]string, pendingCount)
 		copy(currentBatch, session.PendingClassIDs)
 		session.Mu.Unlock()
+
+		if unlimited {
+			session.AddLog(
+				fmt.Sprintf("===== Lượt thử %d (Còn %d lớp cần ĐK) =====", currentIteration+1, pendingCount),
+				"info",
+			)
+		} else {
+			session.AddLog(
+				fmt.Sprintf("===== Lượt thử %d/%d (Còn %d lớp cần ĐK) =====", currentIteration+1, maxLoop, pendingCount),
+				"info",
+			)
+		}
 
 		iterationRetryNeeded := false
 
 		for _, classID := range currentBatch {
-			if !session.Active {
+			if !isRegisterSessionActive(session) || ctx.Err() != nil {
 				session.Mu.Lock()
 				session.Status = "stopped"
 				session.Mu.Unlock()
 				return
 			}
 
-			// Kiểm tra xem classID còn trong pending không
+			// Kiểm tra xem classID còn trong pending không (có thể đã bị loại cùng nhóm môn)
 			session.Mu.Lock()
-			found := false
-			for _, pid := range session.PendingClassIDs {
-				if pid == classID {
-					found = true
-					break
-				}
-			}
+			stillPending := contains(session.PendingClassIDs, classID)
 			session.Mu.Unlock()
-			if !found {
+			if !stillPending {
 				continue
 			}
 
 			session.AddLog(fmt.Sprintf("🔄 Thử đăng ký lớp: %s", classID), "info")
 
-			// Gửi request đăng ký
 			registerURL := fmt.Sprintf("%s?idLopHocPhan=%s", registerBaseURL, classID)
-			req, err := http.NewRequest("POST", registerURL, bytes.NewReader([]byte("{}")))
+			req, err := http.NewRequestWithContext(ctx, "POST", registerURL, bytes.NewReader([]byte("{}")))
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				session.AddLog(fmt.Sprintf("❌ Lỗi tạo request: %s (Lớp: %s)", err, classID), "error")
 				continue
 			}
@@ -173,16 +281,20 @@ func runAutoRegistrationWorker(client *http.Client, session *models.AutoRegister
 
 			resp, err := client.Do(req)
 			if err != nil {
-				// Network error
-				errMsg := err.Error()
-				if strings.Contains(errMsg, "timeout") || strings.Contains(errMsg, "connection reset") || strings.Contains(errMsg, "EOF") {
-					session.AddLog(fmt.Sprintf("⚠️ Cổng trường quá tải/nghẽn mạng (%s). Giữ nguyên lượt thử, tự động chờ 2.5s rồi thử lại...", errMsg), "warning")
-					time.Sleep(2500 * time.Millisecond)
-					iterationRetryNeeded = true
-					break
+				if ctx.Err() != nil || !isRegisterSessionActive(session) {
+					session.Mu.Lock()
+					session.Status = "stopped"
+					session.Mu.Unlock()
+					return
 				}
-				session.AddLog(fmt.Sprintf("❌ Lỗi kết nối: %s (Lớp: %s)", errMsg, classID), "error")
-				continue
+				consecutiveServerErr++
+				waitMs := min(1500+consecutiveServerErr*500, 5000)
+				session.AddLog(fmt.Sprintf("⚠️ Mạng/Cổng trường nghẽn (%s). Giữ nguyên lượt thử, chờ %dms rồi thử lại...", err.Error(), waitMs), "warning")
+				if !sleepWithContext(ctx, time.Duration(waitMs)*time.Millisecond) {
+					return
+				}
+				iterationRetryNeeded = true
+				break
 			}
 
 			bodyBytes, _ := io.ReadAll(resp.Body)
@@ -192,127 +304,148 @@ func runAutoRegistrationWorker(client *http.Client, session *models.AutoRegister
 
 			if statusCode == 401 {
 				session.AddLog("⚠️ Token hết hạn hoặc bị ngắt! Đang thử đăng nhập lại...", "warning")
-				newToken := tryServerRelogin(client, session)
+				newToken := tryServerRelogin(ctx, client, session)
 				if newToken != "" {
 					currentToken = newToken
 					iterationRetryNeeded = true
 					break
 				}
-			} else if statusCode >= 500 {
-				errMsg := string(bodyBytes)
-				session.AddLog(fmt.Sprintf("⚠️ Cổng trường quá tải/nghẽn mạng (HTTP %d: %s). Giữ nguyên lượt thử, tự động chờ 2.5s rồi thử lại...", statusCode, truncate(errMsg, 100)), "warning")
-				time.Sleep(2500 * time.Millisecond)
+				session.AddLog("❌ Không thể đăng nhập lại (sai tài khoản/mật khẩu hoặc thiếu thông tin). Dừng tiến trình.", "error")
+				session.Mu.Lock()
+				session.Active = false
+				session.Status = "stopped"
+				session.Mu.Unlock()
+				return
+			}
+
+			if statusCode == 429 || statusCode >= 500 {
+				consecutiveServerErr++
+				waitMs := min(1500+consecutiveServerErr*500, 5000)
+				errMsg := truncate(string(bodyBytes), 100)
+				session.AddLog(fmt.Sprintf("⚠️ Cổng trường quá tải/giới hạn tốc độ (HTTP %d: %s). Giữ nguyên lượt thử, chờ %dms rồi thử lại...", statusCode, errMsg, waitMs), "warning")
+				if !sleepWithContext(ctx, time.Duration(waitMs)*time.Millisecond) {
+					return
+				}
 				iterationRetryNeeded = true
 				break
-			} else {
-				// Parse response
-				var resData map[string]interface{}
-				if err := json.Unmarshal(bodyBytes, &resData); err != nil {
-					session.AddLog(fmt.Sprintf("❌ Lỗi parse response: %s (Lớp: %s)", err, classID), "error")
-					continue
-				}
+			}
 
-				isSuccess := checkRegistrationSuccess(resData)
-				message := getStringField(resData, "message", "")
-				if message == "" {
-					if isSuccess {
-						message = "Đăng ký thành công"
-					} else {
-						message = "Đăng ký thất bại"
-					}
+			var resData map[string]interface{}
+			if err := json.Unmarshal(bodyBytes, &resData); err != nil {
+				consecutiveServerErr++
+				waitMs := min(1000+consecutiveServerErr*400, 4000)
+				session.AddLog(fmt.Sprintf("⚠️ Phản hồi chưa hợp lệ từ cổng trường (Lớp: %s). Chờ %dms rồi tiếp tục spam...", classID, waitMs), "warning")
+				if !sleepWithContext(ctx, time.Duration(waitMs)*time.Millisecond) {
+					return
 				}
+				iterationRetryNeeded = true
+				break
+			}
 
+			consecutiveServerErr = 0
+			isSuccess := checkRegistrationSuccess(resData)
+			message := getStringField(resData, "message", "")
+			alreadyRegistered := !isSuccess && IsAlreadyRegisteredMessage(message)
+
+			if message == "" {
+				if isSuccess {
+					message = "Đăng ký thành công"
+				} else {
+					message = "Chưa đăng ký được"
+				}
+			}
+
+			if isSuccess || alreadyRegistered {
 				if isSuccess {
 					session.AddLog(fmt.Sprintf("✅ THÀNH CÔNG: %s (Lớp: %s)", message, classID), "success")
-
-					session.Mu.Lock()
-					// Thêm vào danh sách thành công
-					alreadySuccess := false
-					for _, sid := range session.SuccessfulClassIDs {
-						if sid == classID {
-							alreadySuccess = true
-							break
-						}
-					}
-					if !alreadySuccess {
-						session.SuccessfulClassIDs = append(session.SuccessfulClassIDs, classID)
-					}
-
-					// Tìm nhóm môn học và loại bỏ các lớp dự phòng
-					removedSiblings := removeSiblingClasses(session, classID)
-					session.Mu.Unlock()
-
-					if removedSiblings != "" {
-						session.AddLog(removedSiblings, "success")
-					} else {
-						session.Mu.Lock()
-						session.PendingClassIDs = removeFromSlice(session.PendingClassIDs, classID)
-						remaining := len(session.PendingClassIDs)
-						session.Mu.Unlock()
-						session.AddLog(fmt.Sprintf("🗑️ Đã xóa lớp %s khỏi danh sách chờ. Còn lại: %d môn", classID, remaining), "info")
-					}
-
-					session.Mu.Lock()
-					if len(session.PendingClassIDs) == 0 {
-						session.Status = "finished"
-						session.Result = map[string]interface{}{
-							"message":            "Đã đăng ký thành công tất cả các lớp",
-							"successfulClassIds": session.SuccessfulClassIDs,
-						}
-						session.Mu.Unlock()
-						session.AddLog("🎉 ĐÃ ĐĂNG KÝ THÀNH CÔNG TẤT CẢ CÁC LỚP!", "success")
-						return
-					}
-					session.Mu.Unlock()
 				} else {
-					session.AddLog(fmt.Sprintf("❌ Thất bại: %s (Lớp: %s)", message, classID), "error")
+					session.AddLog(fmt.Sprintf("✅ ĐÃ ĐĂNG KÝ: %s (Lớp: %s)", message, classID), "success")
 				}
+
+				session.Mu.Lock()
+				if !contains(session.SuccessfulClassIDs, classID) {
+					session.SuccessfulClassIDs = append(session.SuccessfulClassIDs, classID)
+				}
+				removedSiblings := removeSiblingClasses(session, classID)
+				if removedSiblings == "" {
+					session.PendingClassIDs = removeFromSlice(session.PendingClassIDs, classID)
+				}
+				remaining := len(session.PendingClassIDs)
+				doneAll := remaining == 0
+				if doneAll {
+					session.Status = "finished"
+					session.Active = false
+					session.Result = map[string]interface{}{
+						"message":            "Đã đăng ký hoàn tất tất cả các lớp",
+						"successfulClassIds": session.SuccessfulClassIDs,
+					}
+				}
+				session.Mu.Unlock()
+
+				if removedSiblings != "" {
+					session.AddLog(removedSiblings, "success")
+				} else {
+					session.AddLog(fmt.Sprintf("🗑️ Đã hoàn tất lớp %s. Còn lại: %d lớp", classID, remaining), "info")
+				}
+
+				if doneAll {
+					session.AddLog("🎉 ĐÃ ĐĂNG KÝ HOÀN TẤT TẤT CẢ CÁC LỚP!", "success")
+					return
+				}
+			} else {
+				// Tuyệt đối không dừng sớm với các lỗi "Lớp học phần không cho phép đăng ký", "Lớp đã đầy", "Chưa đến thời gian", "Trùng lịch"...
+				session.AddLog(fmt.Sprintf("❌ Chưa được: %s (Lớp: %s)", message, classID), "error")
 			}
 		}
 
 		if iterationRetryNeeded {
-			continue // Thử lại batch, không tăng iteration
+			continue
 		}
 
 		currentIteration++
 
-		// Chờ delay ngẫu nhiên trước lượt tiếp theo
 		session.Mu.Lock()
-		remainingLoop := currentIteration < session.Loop && session.Active && len(session.PendingClassIDs) > 0
+		shouldContinue := (unlimited || currentIteration < maxLoop) && session.Active && len(session.PendingClassIDs) > 0
 		session.Mu.Unlock()
 
-		if remainingLoop {
-			delay := session.Delay
-			delayMax := session.DelayMax
-			if delayMax <= delay {
-				delayMax = delay + 1
+		if shouldContinue && ctx.Err() == nil {
+			randomDelay := delay
+			if delayMax > delay {
+				randomDelay += rand.Intn(delayMax - delay + 1)
 			}
-			randomDelay := delay + rand.Intn(delayMax-delay+1)
 			session.AddLog(fmt.Sprintf("⏳ Chờ %dms trước lượt tiếp theo...", randomDelay), "warning")
-			time.Sleep(time.Duration(randomDelay) * time.Millisecond)
+			if !sleepWithContext(ctx, time.Duration(randomDelay)*time.Millisecond) {
+				session.Mu.Lock()
+				session.Status = "stopped"
+				session.Mu.Unlock()
+				return
+			}
 		}
 	}
 
 	session.Mu.Lock()
+	if !session.Active && session.Status == "stopped" {
+		session.Mu.Unlock()
+		return
+	}
 	session.Status = "finished"
+	session.Active = false
 	pendingLeft := len(session.PendingClassIDs)
+	pendingStr := strings.Join(session.PendingClassIDs, ", ")
 	session.Mu.Unlock()
 
 	if pendingLeft == 0 {
-		session.AddLog("🎉 ĐÃ ĐĂNG KÝ THÀNH CÔNG TẤT CẢ CÁC LỚP!", "success")
+		session.AddLog("🎉 ĐÃ ĐĂNG KÝ HOÀN TẤT TẤT CẢ CÁC LỚP!", "success")
 	} else {
-		session.Mu.Lock()
-		pendingStr := strings.Join(session.PendingClassIDs, ", ")
-		session.Mu.Unlock()
 		session.AddLog(
-			fmt.Sprintf("🛑 Đã hoàn thành tất cả %d lượt thử. Chưa đăng ký được %d môn: %s", session.Loop, pendingLeft, pendingStr),
+			fmt.Sprintf("🛑 Đã hoàn thành %d lượt thử. Chưa đăng ký được %d lớp: %s", maxLoop, pendingLeft, pendingStr),
 			"warning",
 		)
 	}
 }
 
 // tryServerRelogin đăng nhập lại bằng credentials lưu sẵn
-func tryServerRelogin(client *http.Client, session *models.AutoRegisterSession) string {
+func tryServerRelogin(ctx context.Context, client *http.Client, session *models.AutoRegisterSession) string {
 	session.Mu.Lock()
 	creds := session.Credentials
 	session.Mu.Unlock()
@@ -328,9 +461,8 @@ func tryServerRelogin(client *http.Client, session *models.AutoRegisterSession) 
 		"password": creds.Password,
 	})
 
-	req, err := http.NewRequest("POST", config.PortalBaseURL+"/user/login", bytes.NewReader(loginBody))
+	req, err := http.NewRequestWithContext(ctx, "POST", config.PortalBaseURL+"/user/login", bytes.NewReader(loginBody))
 	if err != nil {
-		session.AddLog(fmt.Sprintf("❌ [AutoReLogin] Lỗi tạo request: %s", err), "error")
 		return ""
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -348,7 +480,6 @@ func tryServerRelogin(client *http.Client, session *models.AutoRegisterSession) 
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	var result map[string]interface{}
 	if err := json.Unmarshal(bodyBytes, &result); err != nil {
-		session.AddLog(fmt.Sprintf("❌ [AutoReLogin] Lỗi parse response: %s", err), "error")
 		return ""
 	}
 
@@ -362,41 +493,42 @@ func tryServerRelogin(client *http.Client, session *models.AutoRegisterSession) 
 		}
 	}
 
-	session.AddLog(fmt.Sprintf("❌ [AutoReLogin] Đăng nhập lại thất bại: %s", string(bodyBytes)), "error")
+	session.AddLog("❌ [AutoReLogin] Tài khoản hoặc mật khẩu không hợp lệ.", "error")
 	return ""
 }
 
-// checkRegistrationSuccess kiểm tra response đăng ký có thành công không
+// checkRegistrationSuccess kiểm tra response đăng ký có thành công thật sự không (success === true)
 func checkRegistrationSuccess(resData map[string]interface{}) bool {
-	// Nếu có field success=false rõ ràng → thất bại
 	if success, ok := resData["success"]; ok {
 		if b, ok := success.(bool); ok {
 			return b
 		}
 	}
 
-	// Kiểm tra các dấu hiệu thất bại trong message
-	if msg, ok := resData["message"].(string); ok {
-		lower := strings.ToLower(msg)
-		if strings.Contains(lower, "thất bại") ||
-			strings.Contains(lower, "không thành công") ||
-			strings.Contains(lower, "lỗi") {
-			return false
-		}
-	}
-
-	// Kiểm tra isError
 	if isErr, ok := resData["isError"]; ok {
 		if b, ok := isErr.(bool); ok && b {
 			return false
 		}
 	}
 
-	return true
+	if msg, ok := resData["message"].(string); ok {
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "thất bại") ||
+			strings.Contains(lower, "không thành công") ||
+			strings.Contains(lower, "không cho phép") ||
+			strings.Contains(lower, "đã đầy") ||
+			strings.Contains(lower, "trùng lịch") ||
+			strings.Contains(lower, "chưa đến thời gian") ||
+			strings.Contains(lower, "lỗi") {
+			return false
+		}
+	}
+
+	return false
 }
 
-// removeSiblingClasses loại bỏ các lớp cùng nhóm môn đã đăng ký thành công
-// Gọi trong session.Mu.Lock()
+// removeSiblingClasses loại bỏ cả lớp vừa xong và các lớp dự phòng cùng nhóm môn khỏi hàng đợi.
+// Gọi bên trong session.Mu.Lock().
 func removeSiblingClasses(session *models.AutoRegisterSession, classID string) string {
 	for _, group := range session.CourseGroups {
 		groupIDs := toStringSlice(group.ClassIDs)
@@ -404,24 +536,24 @@ func removeSiblingClasses(session *models.AutoRegisterSession, classID string) s
 			continue
 		}
 
+		session.PendingClassIDs = removeMultipleFromSlice(session.PendingClassIDs, groupIDs)
+
 		if len(groupIDs) <= 1 {
-			continue
+			return ""
 		}
 
-		// Xóa tất cả lớp trong nhóm khỏi pending
 		otherSiblings := []string{}
 		for _, gid := range groupIDs {
 			if gid != classID {
 				otherSiblings = append(otherSiblings, gid)
 			}
 		}
-		session.PendingClassIDs = removeMultipleFromSlice(session.PendingClassIDs, groupIDs)
 
 		courseName := group.TenHocPhan
 		if courseName == "" {
 			courseName = group.MaHocPhan
 		}
-		return fmt.Sprintf("🎉 Môn [%s] đã đăng ký thành công lớp %s! Tự động loại bỏ %d lớp dự phòng còn lại (%s) khỏi hàng đợi.",
+		return fmt.Sprintf("🎉 Môn [%s] đã hoàn tất ở lớp %s! Tự động loại bỏ %d lớp dự phòng còn lại (%s) khỏi hàng đợi.",
 			courseName, classID, len(otherSiblings), strings.Join(otherSiblings, ", "))
 	}
 	return ""

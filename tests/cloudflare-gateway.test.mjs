@@ -30,6 +30,32 @@ test('gateway forwards allowed request and preserves UTF-8 response', async () =
     }
 });
 
+test('gateway forwards /notification/getNote and blocks notification path traversal', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+        assert.equal(url, 'https://portal.ut.edu.vn/api/v1/notification/getNote');
+        assert.equal(options.method, 'GET');
+        assert.equal(options.headers.get('Authorization'), 'Bearer tok-121');
+        return new Response(JSON.stringify({
+            success: true,
+            body: [{ tieuDe: 'Nhắc nhở sự kiện', noiDung: "<a href='/event/121'>Ngày hội UTH 2026</a>", url: '/event/121' }]
+        }), { status: 200 });
+    };
+    try {
+        const env = { DKHP_KEYS: { get: async key => key === 'VALID' ? JSON.stringify({ keyType: 'shared' }) : null } };
+        const okReq = gatewayRequest({ method: 'GET', endpoint: '/notification/getNote', token: 'tok-121', key: 'VALID', studentId: 'SV1' });
+        const okRes = await onRequest({ request: okReq, params: { path: ['gateway'] }, env });
+        assert.equal(okRes.status, 200);
+        const decoded = JSON.parse(Buffer.from((await okRes.json()).r, 'base64').toString('utf8'));
+        assert.equal(decoded.body[0].url, '/event/121');
+
+        const badReq = gatewayRequest({ method: 'GET', endpoint: '/notification/../user/login', token: 'tok-121', key: 'VALID', studentId: 'SV1' });
+        assert.equal((await onRequest({ request: badReq, params: { path: ['gateway'] }, env })).status, 400);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
 test('gateway rejects invalid paths and malformed bodies', async () => {
     const request = gatewayRequest({ method: 'GET', endpoint: '/user/login' });
     assert.equal((await onRequest({ request, params: { path: ['gateway'] }, env: {} })).status, 400);
