@@ -188,11 +188,7 @@ func PostValidateKey(c *gin.Context) {
 	c.ShouldBindJSON(&req)
 
 	rawKey := strings.TrimSpace(strings.ToUpper(req.Key))
-	clientDeviceID := req.DeviceID
 	studentID := strings.TrimSpace(req.StudentID)
-	if clientDeviceID == "" {
-		clientDeviceID = getMachineID()
-	}
 
 	if rawKey == "" {
 		c.JSON(http.StatusOK, gin.H{"allowed": false, "message": "Vui lòng nhập mã Key"})
@@ -212,26 +208,22 @@ func PostValidateKey(c *gin.Context) {
 
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// Tất cả key đều được kích hoạt/bind lần đầu; shared bind theo MSSV,
-	// regular bind theo thiết bị hoặc MSSV được chọn lúc tạo.
-	binding := keyData.Binding
+	// Key thường chỉ gắn với MSSV, key chung dùng cho nhiều MSSV.
+	binding := "student"
 	if keyData.KeyType == "shared" {
 		binding = "shared"
-	}
-	if binding == "" {
-		binding = "device"
 	}
 	if binding == "student" && studentID == "" {
 		c.JSON(http.StatusOK, gin.H{"allowed": false, "message": "Thiếu MSSV để kích hoạt key"})
 		return
 	}
-	if keyData.BoundAt == nil {
-		keyData.BoundAt = &now
-		keyData.ExpiresAt = calculateExpiration(keyData.Duration)
+	if keyData.BoundAt == nil || (binding == "student" && strings.TrimSpace(keyData.StudentID) == "") {
+		if keyData.BoundAt == nil {
+			keyData.BoundAt = &now
+			keyData.ExpiresAt = calculateExpiration(keyData.Duration)
+		}
 		if binding == "student" {
 			keyData.StudentID = studentID
-		} else if binding == "device" {
-			keyData.DeviceID = &clientDeviceID
 		}
 	}
 
@@ -242,12 +234,8 @@ func PostValidateKey(c *gin.Context) {
 			return
 		}
 	}
-	if keyData.BoundAt != nil && ((binding == "student" && !strings.EqualFold(strings.TrimSpace(keyData.StudentID), studentID)) || (binding == "device" && keyData.DeviceID != nil && *keyData.DeviceID != clientDeviceID)) {
-		msg := "Key này đã được kích hoạt trên thiết bị khác."
-		if binding == "student" {
-			msg = "Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này."
-		}
-		c.JSON(http.StatusOK, gin.H{"allowed": false, "message": msg})
+	if binding == "student" && !strings.EqualFold(strings.TrimSpace(keyData.StudentID), studentID) {
+		c.JSON(http.StatusOK, gin.H{"allowed": false, "message": "Key đã được kích hoạt"})
 		return
 	}
 	keyData.UsageCount++

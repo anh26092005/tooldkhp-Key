@@ -29,9 +29,8 @@
 
 1. Mở trang Admin duy nhất tại `https://<domain-worker>/admin.html` và đăng nhập bằng `ADMIN_PASSWORD`.
 2. Chọn loại key khi tạo:
-   * **Key thường — gắn MSSV (mặc định):** khóa chặt theo 1 MSSV đầu tiên kích hoạt; nếu MSSV khác đăng nhập bằng key đó sẽ bị chặn (không dùng được), còn MSSV chủ key vẫn dùng bình thường (không tự thu hồi key).
-   * **Key thường — gắn Thiết bị:** khóa theo mã máy Windows (`MachineGuid`) đầu tiên kích hoạt; máy khác sẽ không dùng được key đó.
-   * **Key chung (`shared`):** dùng chung nhiều máy/MSSV đến hết thời hạn.
+   * **Key thường (gắn MSSV):** khóa chặt theo 1 MSSV đầu tiên kích hoạt (không ràng buộc thiết bị); nếu MSSV khác đăng nhập bằng key đó sẽ báo **`Key đã được kích hoạt`**, còn MSSV chủ key vẫn dùng bình thường trên mọi máy.
+   * **Key chung (`shared`):** dùng chung nhiều MSSV đến hết thời hạn.
 3. Khi người dùng mở `dkhp-tool-golang.exe` và truy cập `http://localhost:3000`:
    * Bắt buộc nhập **MSSV**, **Mật khẩu** và **Mã Key kích hoạt** mới đăng nhập được vào Portal.
    * Mọi API trong `.exe` đều bị chặn (`403`) nếu chưa kích hoạt key hợp lệ từ Cloudflare.

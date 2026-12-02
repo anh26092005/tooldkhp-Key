@@ -40,20 +40,18 @@ export async function onRequest(context) {
         if (!stored) return jsonResponse({ success: false, message: 'Key không tồn tại' }, 403);
         const license = JSON.parse(stored);
         if (license.revoked) return jsonResponse({ success: false, message: 'Key đã bị thu hồi' }, 403);
-        const binding = license.keyType === 'shared' ? 'shared' : (license.binding || 'device');
+        const binding = license.keyType === 'shared' ? 'shared' : 'student';
         if (binding === 'student' && license.studentId && String(license.studentId).trim().toLowerCase() !== username.toLowerCase()) {
-            return jsonResponse({ success: false, message: 'Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này.' }, 403);
-        }
-        if (binding === 'device' && license.deviceId && license.deviceId !== body.deviceId) {
-            return jsonResponse({ success: false, message: 'Key này đã được kích hoạt trên thiết bị khác.' }, 403);
+            return jsonResponse({ success: false, message: 'Key đã được kích hoạt' }, 403);
         }
         if (license.expiresAt && new Date(license.expiresAt) < new Date()) return jsonResponse({ success: false, message: 'Key đã hết hạn' }, 403);
-        if (!license.boundAt) {
-            license.boundAt = new Date().toISOString();
-            const days = { '1day': 1, '7days': 7, '30days': 30 }[license.duration];
-            license.expiresAt = days ? new Date(Date.now() + days * 86400000).toISOString() : null;
+        if (!license.boundAt || (binding === 'student' && !license.studentId)) {
+            if (!license.boundAt) {
+                license.boundAt = new Date().toISOString();
+                const days = { '1day': 1, '7days': 7, '30days': 30 }[license.duration];
+                license.expiresAt = days ? new Date(Date.now() + days * 86400000).toISOString() : null;
+            }
             if (binding === 'student') license.studentId = username;
-            else if (binding === 'device') license.deviceId = body.deviceId;
             await env.DKHP_KEYS.put(key, JSON.stringify(license));
         }
         const upstream = await fetch(`${targetBaseUrl}/user/login`, {
@@ -104,8 +102,8 @@ export async function onRequest(context) {
         const license = JSON.parse(keyText);
         if (license.revoked || (license.expiresAt && new Date(license.expiresAt) < new Date()))
             return jsonResponse({ success: false, licenseRevoked: true, message: 'Key đã hết hạn hoặc bị thu hồi. Bạn đã bị đăng xuất.' }, 403);
-        if (license.keyType !== 'shared' && license.binding === 'student' && license.studentId && String(license.studentId).trim().toLowerCase() !== studentId.toLowerCase()) {
-            return jsonResponse({ success: false, licenseRevoked: true, message: 'Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này.' }, 403);
+        if (license.keyType !== 'shared' && license.studentId && String(license.studentId).trim().toLowerCase() !== studentId.toLowerCase()) {
+            return jsonResponse({ success: false, licenseRevoked: true, message: 'Key đã được kích hoạt' }, 403);
         }
         const headers = new Headers({
             'Accept': 'application/json, text/plain, */*',
@@ -135,7 +133,6 @@ export async function onRequest(context) {
         let body = {};
         try { body = await request.json(); } catch (e) { }
         const key = (body.key || '').trim().toUpperCase();
-        const deviceId = body.deviceId;
         const studentId = String(body.studentId || '').trim();
 
         if (!key) return jsonResponse({ allowed: false, message: 'Vui lòng nhập key' });
@@ -160,7 +157,7 @@ export async function onRequest(context) {
             return data.expiresAt;
         };
 
-        const binding = keyData.keyType === 'shared' ? 'shared' : (keyData.binding || 'device');
+        const binding = keyData.keyType === 'shared' ? 'shared' : 'student';
         if (binding === 'student' && !studentId) return jsonResponse({ allowed: false, message: 'Vui lòng nhập MSSV để kích hoạt key' });
 
         // Check expiration for regular keys (if already bound and expired)
@@ -168,21 +165,15 @@ export async function onRequest(context) {
             return jsonResponse({ allowed: false, message: 'Key đã hết hạn' });
         }
 
-        if (binding === 'device' && !deviceId) return jsonResponse({ allowed: false, message: 'Thiếu Device ID' });
-        if (!keyData.boundAt) {
-            keyData.boundAt = new Date().toISOString();
-            keyData.expiresAt = calculateExpiration(keyData);
+        if (!keyData.boundAt || (binding === 'student' && !keyData.studentId)) {
+            if (!keyData.boundAt) {
+                keyData.boundAt = new Date().toISOString();
+                keyData.expiresAt = calculateExpiration(keyData);
+            }
             if (binding === 'student') keyData.studentId = studentId;
-            else if (binding === 'device') keyData.deviceId = deviceId;
         }
-        const mismatch = binding === 'student'
-            ? String(keyData.studentId || '').trim().toLowerCase() !== studentId.toLowerCase()
-            : binding === 'device' && keyData.deviceId !== deviceId;
-        if (mismatch) {
-            const msg = binding === 'student'
-                ? 'Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này.'
-                : 'Key này đã được kích hoạt trên thiết bị khác.';
-            return jsonResponse({ allowed: false, message: msg });
+        if (binding === 'student' && String(keyData.studentId || '').trim().toLowerCase() !== studentId.toLowerCase()) {
+            return jsonResponse({ allowed: false, message: 'Key đã được kích hoạt' });
         }
         keyData.usageCount = (keyData.usageCount || 0) + 1;
         keyData.lastUsed = new Date().toISOString();
@@ -245,11 +236,10 @@ export async function onRequest(context) {
             const keyData = {
                 key: newKey,
                 keyType,
-                binding: keyType === 'shared' ? 'shared' : (body.binding === 'device' ? 'device' : 'student'),
+                binding: keyType === 'shared' ? 'shared' : 'student',
                 createdAt: now.toISOString(),
                 duration,
                 expiresAt: null, // Calculated on first activation
-                deviceId: null,
                 studentId: null,
                 usageCount: 0
             };

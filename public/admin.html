@@ -307,7 +307,7 @@
                         </select>
                     </div>
                     <div class="form-group"><label for="key-count">Số lượng</label><input id="key-count" type="number" min="1" max="500" value="1" style="width:90px"></div>
-                    <div class="form-group"><label for="key-binding">Key riêng gắn với</label><select id="key-binding"><option value="student" selected>MSSV (1 tài khoản)</option><option value="device">Thiết bị (1 máy .EXE)</option></select></div>
+                    <div class="form-group"><label for="key-binding">Key riêng gắn với</label><select id="key-binding" disabled><option value="student" selected>MSSV (1 tài khoản)</option></select></div>
                     <div class="form-group">
                         <label for="customKey">Tên Key (Tùy chọn)</label>
                         <input type="text" id="customKey" placeholder="Để trống = ngẫu nhiên" style="padding: 0.5rem; border: 1px solid var(--border); border-radius: 4px; font-family: inherit; font-size: 0.9rem;">
@@ -574,7 +574,7 @@
                     <tr>
                         <td class="key-code" onclick="copyToClipboard('${item.key}')" title="Click để copy">${item.key}</td>
                         <td>${escapeHtml(item.studentId || (item.violation ? `⚠ ${item.violation}` : '--'))}</td>
-                        <td><span class="key-type ${item.keyType}">${item.keyType === 'shared' ? 'Chung' : (item.binding === 'device' ? 'Thường (Máy)' : 'Thường (MSSV)')}</span></td>
+                        <td><span class="key-type ${item.keyType}">${item.keyType === 'shared' ? 'Chung' : 'Thường (MSSV)'}</span></td>
                         <td><span class="key-status ${statusClass}">${statusText}</span></td>
                         <td class="time-cell">${item.expiresAt ? formatTime(item.expiresAt) : '∞'}</td>
                         <td class="device-cell" title="${item.deviceId || ''}">${item.deviceId ? item.deviceId.substring(0, 8) + '...' : '--'}</td>

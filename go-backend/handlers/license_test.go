@@ -34,11 +34,8 @@ func TestDesktopLicenseValidation(t *testing.T) {
 				return
 			}
 			if req["studentId"] != "SV001" {
-				_, _ = w.Write([]byte(`{"allowed":false,"message":"Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này."}`))
+				_, _ = w.Write([]byte(`{"allowed":false,"message":"Key đã được kích hoạt"}`))
 				return
-			}
-			if req["deviceId"] == "" {
-				t.Errorf("expected machine deviceId to be forwarded")
 			}
 			_, _ = w.Write([]byte(`{"allowed":true,"keyType":"regular","binding":"student"}`))
 			return

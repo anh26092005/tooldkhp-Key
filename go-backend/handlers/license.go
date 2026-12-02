@@ -75,8 +75,7 @@ func validateLicenseOnline(ctx context.Context, key, studentID string) (remoteLi
 	base.RawQuery = ""
 
 	reqBody := gin.H{
-		"key":      strings.TrimSpace(strings.ToUpper(key)),
-		"deviceId": getMachineID(),
+		"key": strings.TrimSpace(strings.ToUpper(key)),
 	}
 	if sid := strings.TrimSpace(studentID); sid != "" {
 		reqBody["studentId"] = sid
@@ -112,16 +111,10 @@ func computeSessionExpiry(expiresAtISO string) time.Time {
 }
 
 func resolveSessionBinding(res remoteLicenseResult, studentID string) string {
-	if res.Binding != "" {
-		return res.Binding
-	}
-	if res.KeyType == "shared" {
+	if res.KeyType == "shared" || res.Binding == "shared" {
 		return "shared"
 	}
-	if strings.TrimSpace(studentID) != "" {
-		return "student"
-	}
-	return "device"
+	return "student"
 }
 
 func createDesktopLicenseSession(c *gin.Context, key, studentID string, res remoteLicenseResult) (*desktopLicenseSession, error) {

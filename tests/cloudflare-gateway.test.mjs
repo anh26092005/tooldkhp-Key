@@ -104,7 +104,7 @@ test('browser license endpoint validates a key in KV instead of forwarding to Po
     assert.equal(JSON.parse(saved.get('KEY')).studentId, 'SV001');
 });
 
-test('admin generate, stats, and reset support both student and device keys cleanly', async () => {
+test('admin generate, stats, and reset bind regular keys to MSSV only and reject other MSSV without revoking', async () => {
     const saved = new Map();
     const env = {
         ADMIN_PASSWORD: 'secret-admin-pass',
@@ -116,11 +116,11 @@ test('admin generate, stats, and reset support both student and device keys clea
     };
     const authHeaders = { 'content-type': 'application/json', Authorization: 'Bearer secret-admin-pass' };
 
-    // Generate device-bound key
+    // Generate regular key (always student-bound, even if device binding was requested)
     const genRes = await onRequest({
         request: new Request('https://example.pages.dev/api/keys/admin/keys/generate', {
             method: 'POST', headers: authHeaders,
-            body: JSON.stringify({ keyType: 'regular', binding: 'device', duration: '7days', customKey: 'EXE-DEV-1' })
+            body: JSON.stringify({ keyType: 'regular', duration: '7days', customKey: 'STU-KEY-1' })
         }),
         params: { path: ['keys', 'admin', 'keys', 'generate'] },
         env
@@ -128,20 +128,31 @@ test('admin generate, stats, and reset support both student and device keys clea
     assert.equal(genRes.status, 200);
     const genData = await genRes.json();
     assert.equal(genData.success, true);
-    assert.equal(genData.key.binding, 'device');
+    assert.equal(genData.key.binding, 'student');
 
-    // Validate binds deviceId and returns binding
-    const valRes = await onRequest({
+    // First MSSV activates key (works regardless of deviceId)
+    const firstStu = await onRequest({
         request: new Request('https://example.pages.dev/api/keys/validate', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ key: 'EXE-DEV-1', deviceId: 'machine-guid-1' })
+            body: JSON.stringify({ key: 'STU-KEY-1', studentId: 'SV001', deviceId: 'pc-1' })
         }),
         params: { path: ['keys', 'validate'] },
         env
     });
-    const valData = await valRes.json();
-    assert.equal(valData.allowed, true);
-    assert.equal(valData.binding, 'device');
+    const firstData = await firstStu.json();
+    assert.equal(firstData.allowed, true);
+    assert.equal(firstData.binding, 'student');
+
+    // Same MSSV on a completely different device still works
+    const sameStuOtherDevice = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'STU-KEY-1', studentId: 'SV001', deviceId: 'pc-2' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    assert.equal((await sameStuOtherDevice.json()).allowed, true);
 
     // Stats counts bound properly
     const statsRes = await onRequest({
@@ -152,42 +163,7 @@ test('admin generate, stats, and reset support both student and device keys clea
     const statsData = await statsRes.json();
     assert.equal(statsData.stats.bound, 1);
 
-    // Mismatch rejects the other device WITHOUT revoking the key; original device still works
-    const badRes = await onRequest({
-        request: new Request('https://example.pages.dev/api/keys/validate', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ key: 'EXE-DEV-1', deviceId: 'other-machine' })
-        }),
-        params: { path: ['keys', 'validate'] },
-        env
-    });
-    const badData = await badRes.json();
-    assert.equal(badData.allowed, false);
-    assert.notEqual(badData.revoked, true);
-    assert.notEqual(JSON.parse(saved.get('EXE-DEV-1')).revoked, true);
-
-    const ownerAgain = await onRequest({
-        request: new Request('https://example.pages.dev/api/keys/validate', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ key: 'EXE-DEV-1', deviceId: 'machine-guid-1' })
-        }),
-        params: { path: ['keys', 'validate'] },
-        env
-    });
-    assert.equal((await ownerAgain.json()).allowed, true);
-
-    // Student-bound key blocks a different MSSV without revoking, and original MSSV still works
-    saved.set('STU-KEY-1', JSON.stringify({ key: 'STU-KEY-1', keyType: 'regular', binding: 'student', duration: '7days', expiresAt: null }));
-    const firstStu = await onRequest({
-        request: new Request('https://example.pages.dev/api/keys/validate', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ key: 'STU-KEY-1', studentId: 'SV001' })
-        }),
-        params: { path: ['keys', 'validate'] },
-        env
-    });
-    assert.equal((await firstStu.json()).allowed, true);
-
+    // Different MSSV is rejected with "Key đã được kích hoạt" and key is NOT revoked
     const otherStu = await onRequest({
         request: new Request('https://example.pages.dev/api/keys/validate', {
             method: 'POST', headers: { 'content-type': 'application/json' },
@@ -198,9 +174,11 @@ test('admin generate, stats, and reset support both student and device keys clea
     });
     const otherStuData = await otherStu.json();
     assert.equal(otherStuData.allowed, false);
+    assert.equal(otherStuData.message, 'Key đã được kích hoạt');
     assert.notEqual(otherStuData.revoked, true);
     assert.notEqual(JSON.parse(saved.get('STU-KEY-1')).revoked, true);
 
+    // Original MSSV still works after SV002 was rejected
     const firstStuAgain = await onRequest({
         request: new Request('https://example.pages.dev/api/keys/validate', {
             method: 'POST', headers: { 'content-type': 'application/json' },
@@ -211,17 +189,17 @@ test('admin generate, stats, and reset support both student and device keys clea
     });
     assert.equal((await firstStuAgain.json()).allowed, true);
 
+    // Reset clears MSSV binding so another MSSV can activate it
     const resetRes = await onRequest({
-        request: new Request('https://example.pages.dev/api/keys/admin/keys/EXE-DEV-1/reset', {
+        request: new Request('https://example.pages.dev/api/keys/admin/keys/STU-KEY-1/reset', {
             method: 'POST', headers: authHeaders
         }),
-        params: { path: ['keys', 'admin', 'keys', 'EXE-DEV-1', 'reset'] },
+        params: { path: ['keys', 'admin', 'keys', 'STU-KEY-1', 'reset'] },
         env
     });
     assert.equal((await resetRes.json()).success, true);
-    const resetKeyData = JSON.parse(saved.get('EXE-DEV-1'));
+    const resetKeyData = JSON.parse(saved.get('STU-KEY-1'));
     assert.equal(resetKeyData.revoked, false);
-    assert.equal(resetKeyData.deviceId, null);
     assert.equal(resetKeyData.studentId, null);
     assert.equal(resetKeyData.boundAt, null);
 });
