@@ -15,6 +15,28 @@ let extraClassesData = [];
 let improvementClassesData = [];
 let registeredSchedules = []; // Store detailed schedules of all registered courses
 
+async function validateLicenseKeySafe(key, studentId = '') {
+    if (api && typeof api.validateKey === 'function') {
+        return await api.validateKey(key, studentId);
+    }
+    if (!api?.licenseRequired) return { allowed: true };
+    try {
+        const response = await fetch('/api/license/validate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+                key: String(key || '').trim(),
+                studentId: String(studentId || '').trim(),
+                deviceId: (api && typeof api.getDeviceId === 'function') ? api.getDeviceId() : ''
+            })
+        });
+        return await response.json();
+    } catch (_) {
+        return { allowed: false, message: 'Không thể kết nối máy chủ xác thực key' };
+    }
+}
+
 // ==================== Initialization ====================
 document.addEventListener('DOMContentLoaded', async () => {
     setupEventListeners();
@@ -73,7 +95,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (savedKey) {
                 const storedStudentId = api.studentInfo?.maSinhVien || (typeof localStorage !== 'undefined' ? (localStorage.getItem('dkhp_student_id') || '') : '');
-                const keyResult = await api.validateKey(savedKey, storedStudentId);
+                const keyResult = await validateLicenseKeySafe(savedKey, storedStudentId);
                 licenseAllowed = keyResult.allowed === true;
                 if (!licenseAllowed) {
                     if (keyResult.revoked) api.saveAccessKey('');
@@ -363,7 +385,7 @@ async function handleLogin(e) {
 
         // Desktop builds validate the key with Cloudflare before Portal login.
         if (api.licenseRequired) {
-            const keyResult = await api.validateKey(accessKey, username);
+            const keyResult = await validateLicenseKeySafe(accessKey, username);
             if (!keyResult.allowed) {
                 if (keyResult.revoked) api.saveAccessKey('');
                 showError(errorEl, keyResult.message || 'Key không hợp lệ');

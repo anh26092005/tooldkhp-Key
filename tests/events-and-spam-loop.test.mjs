@@ -298,10 +298,10 @@ function encodeGatewayResponse(obj, status = 200) {
 
 test('index.html bumps cache-busters, sets 0/360/560 defaults, and hides all manual technical event IDs', () => {
     const html = fs.readFileSync('public/index.html', 'utf8');
-    assert.match(html, /\/css\/style\.css\?v=8\.0/);
-    assert.match(html, /\/js\/api\.js\?v=8\.0/);
-    assert.match(html, /\/js\/app\.js\?v=8\.0/);
-    assert.match(html, /\/js\/events\.js\?v=8\.0/);
+    assert.match(html, /\/css\/style\.css\?v=8\.1/);
+    assert.match(html, /\/js\/api\.js\?v=8\.1/);
+    assert.match(html, /\/js\/app\.js\?v=8\.1/);
+    assert.match(html, /\/js\/events\.js\?v=8\.1/);
 
     // No manual ID inputs, no Portal external link, no API payload preview
     assert.equal(html.includes('event-id-input'), false);
