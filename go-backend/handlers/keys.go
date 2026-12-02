@@ -28,6 +28,10 @@ var (
 )
 
 func init() {
+	// Khi build EXE nối với máy chủ key Cloudflare, không tạo file keys.json cục bộ
+	if strings.TrimSpace(config.LicenseServerURL) != "" {
+		return
+	}
 	// Xác định vị trí file keys.json
 	// Ưu tiên 1: thư mục ../data (khi chạy từ go-backend/ bằng go run)
 	cwd, _ := os.Getwd()
@@ -238,12 +242,12 @@ func PostValidateKey(c *gin.Context) {
 			return
 		}
 	}
-	if keyData.BoundAt != nil && ((binding == "student" && keyData.StudentID != studentID) || (binding == "device" && keyData.DeviceID != nil && *keyData.DeviceID != clientDeviceID)) {
-		keyData.Revoked = true
-		keyData.Violation = fmt.Sprintf("Key %s: đã kích hoạt bởi %s, phát hiện sử dụng bởi %s lúc %s", rawKey, firstNonEmpty(keyData.StudentID, deref(keyData.DeviceID)), firstNonEmpty(studentID, clientDeviceID), now)
-		allKeys[rawKey] = keyData
-		saveKeysToFile(allKeys)
-		c.JSON(http.StatusOK, gin.H{"allowed": false, "revoked": true, "message": "Phát hiện key được dùng bởi tài khoản khác. Key đã bị thu hồi và admin đã được thông báo."})
+	if keyData.BoundAt != nil && ((binding == "student" && !strings.EqualFold(strings.TrimSpace(keyData.StudentID), studentID)) || (binding == "device" && keyData.DeviceID != nil && *keyData.DeviceID != clientDeviceID)) {
+		msg := "Key này đã được kích hoạt trên thiết bị khác."
+		if binding == "student" {
+			msg = "Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này."
+		}
+		c.JSON(http.StatusOK, gin.H{"allowed": false, "message": msg})
 		return
 	}
 	keyData.UsageCount++

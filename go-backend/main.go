@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -43,6 +44,9 @@ func main() {
 		// ===== Multi-port mode (Offline / .exe) =====
 		fmt.Println("==================================================")
 		fmt.Println("🚀 Khởi động ĐKHP Tool - Multi-Port (3000-3009)...")
+		if strings.TrimSpace(config.LicenseServerURL) != "" {
+			fmt.Println("🔐 Chế độ Key bản quyền: ĐANG BẬT (kết nối Cloudflare Admin)")
+		}
 		fmt.Println("==================================================")
 		fmt.Printf("Đang mở %d luồng server độc lập, vui lòng chờ...\n\n", config.MultiPortCount)
 		runMultiPortServers()
@@ -80,6 +84,13 @@ func setupRouter() *gin.Engine {
 			c.AbortWithStatus(204)
 			return
 		}
+		// Tránh trình duyệt cache trang/script cũ khi cập nhật file .exe
+		path := c.Request.URL.Path
+		if path == "/" || strings.HasSuffix(path, ".html") || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/css/") || strings.HasPrefix(path, "/api/") {
+			c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
+			c.Header("Pragma", "no-cache")
+			c.Header("Expires", "0")
+		}
 		c.Next()
 	})
 	r.Use(handlers.RequireDesktopLicense())
@@ -90,7 +101,14 @@ func setupRouter() *gin.Engine {
 	r.Static("/css", filepath.Join(publicDir, "css"))
 	r.Static("/js", filepath.Join(publicDir, "js"))
 	r.Static("/images", filepath.Join(publicDir, "images"))
-	r.StaticFile("/admin.html", filepath.Join(publicDir, "admin.html"))
+	// Khi build EXE nối Cloudflare Admin, chỉ giữ 1 trang admin trên Cloudflare
+	if strings.TrimSpace(config.LicenseServerURL) == "" {
+		r.StaticFile("/admin.html", filepath.Join(publicDir, "admin.html"))
+	} else {
+		r.GET("/admin.html", func(c *gin.Context) {
+			c.Redirect(http.StatusFound, "/")
+		})
+	}
 
 	// ===== API Routes =====
 
@@ -106,19 +124,21 @@ func setupRouter() *gin.Engine {
 		userGroup.GET("/me", handlers.GetCurrentUser)
 	}
 
-	// Keys routes (/api/keys/*)
-	keysGroup := r.Group("/api/keys")
-	{
-		keysGroup.POST("/validate", handlers.PostValidateKey)
-		keysGroup.POST("/admin/login", handlers.PostAdminLogin)
-
-		adminKeys := keysGroup.Group("/admin", handlers.RequireAdmin())
+	// Keys routes (/api/keys/*) - chỉ bật ở chế độ local khi không kết nối máy chủ key Cloudflare
+	if strings.TrimSpace(config.LicenseServerURL) == "" {
+		keysGroup := r.Group("/api/keys")
 		{
-			adminKeys.POST("/keys/generate", handlers.PostAdminGenerateKey)
-			adminKeys.GET("/keys", handlers.GetAdminKeys)
-			adminKeys.DELETE("/keys/:key", handlers.DeleteAdminKey)
-			adminKeys.POST("/keys/:key/reset", handlers.PostAdminResetKey)
-			adminKeys.GET("/stats", handlers.GetAdminStats)
+			keysGroup.POST("/validate", handlers.PostValidateKey)
+			keysGroup.POST("/admin/login", handlers.PostAdminLogin)
+
+			adminKeys := keysGroup.Group("/admin", handlers.RequireAdmin())
+			{
+				adminKeys.POST("/keys/generate", handlers.PostAdminGenerateKey)
+				adminKeys.GET("/keys", handlers.GetAdminKeys)
+				adminKeys.DELETE("/keys/:key", handlers.DeleteAdminKey)
+				adminKeys.POST("/keys/:key/reset", handlers.PostAdminResetKey)
+				adminKeys.GET("/stats", handlers.GetAdminStats)
+			}
 		}
 	}
 
@@ -178,26 +198,28 @@ func setupRouter() *gin.Engine {
 
 // findPublicDir tìm thư mục public (hỗ trợ cả dev và build)
 func findPublicDir() string {
-	// Ưu tiên 1: thư mục public cùng cấp với go-backend
+	// Ưu tiên 1: thư mục public cùng thư mục với executable (khi chạy bản .exe đóng gói)
+	if exePath, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exePath)
+		exePublic := filepath.Join(exeDir, "public")
+		if info, err := os.Stat(exePublic); err == nil && info.IsDir() {
+			return exePublic
+		}
+	}
+
+	// Ưu tiên 2: thư mục public tại working directory hiện tại
+	if cwd, err := os.Getwd(); err == nil {
+		cwdPublic := filepath.Join(cwd, "public")
+		if info, err := os.Stat(cwdPublic); err == nil && info.IsDir() {
+			return cwdPublic
+		}
+	}
+
+	// Ưu tiên 3: thư mục public cùng cấp với go-backend (khi chạy go run từ go-backend/)
 	parentPublic := filepath.Join("..", "public")
 	if info, err := os.Stat(parentPublic); err == nil && info.IsDir() {
 		abs, _ := filepath.Abs(parentPublic)
 		return abs
-	}
-
-	// Ưu tiên 2: thư mục public cùng thư mục với executable
-	exePath, _ := os.Executable()
-	exeDir := filepath.Dir(exePath)
-	exePublic := filepath.Join(exeDir, "public")
-	if info, err := os.Stat(exePublic); err == nil && info.IsDir() {
-		return exePublic
-	}
-
-	// Ưu tiên 3: thư mục public tuyệt đối
-	cwd, _ := os.Getwd()
-	cwdPublic := filepath.Join(cwd, "public")
-	if info, err := os.Stat(cwdPublic); err == nil && info.IsDir() {
-		return cwdPublic
 	}
 
 	// Fallback: parent dir

@@ -307,7 +307,7 @@
                         </select>
                     </div>
                     <div class="form-group"><label for="key-count">Số lượng</label><input id="key-count" type="number" min="1" max="500" value="1" style="width:90px"></div>
-                    <div class="form-group"><label for="key-binding">Key riêng gắn với</label><select id="key-binding" disabled><option value="student" selected>MSSV</option></select></div>
+                    <div class="form-group"><label for="key-binding">Key riêng gắn với</label><select id="key-binding"><option value="student" selected>MSSV (1 tài khoản)</option><option value="device">Thiết bị (1 máy .EXE)</option></select></div>
                     <div class="form-group">
                         <label for="customKey">Tên Key (Tùy chọn)</label>
                         <input type="text" id="customKey" placeholder="Để trống = ngẫu nhiên" style="padding: 0.5rem; border: 1px solid var(--border); border-radius: 4px; font-family: inherit; font-size: 0.9rem;">
@@ -355,6 +355,13 @@
         const dashboard = document.getElementById('admin-dashboard');
         const loginForm = document.getElementById('admin-login-form');
         const loginError = document.getElementById('admin-login-error');
+
+        document.querySelectorAll('input[name="keyType"]').forEach(radio => {
+            radio.addEventListener('change', () => {
+                const bindingEl = document.getElementById('key-binding');
+                if (bindingEl) bindingEl.disabled = radio.value === 'shared' && radio.checked;
+            });
+        });
 
         // Check if already logged in
         if (adminPassword) {
@@ -457,7 +464,7 @@
                     document.getElementById('stat-total').textContent = result.stats.total;
                     document.getElementById('stat-regular').textContent = result.stats.activeRegular;
                     document.getElementById('stat-shared').textContent = result.stats.activeShared;
-                    document.getElementById('stat-bound').textContent = result.stats.bound;
+                    document.getElementById('stat-bound').textContent = result.stats.bound ?? result.stats.boundKeys ?? 0;
                     document.getElementById('stat-used').textContent = result.stats.usedToday;
                 }
             } catch (error) {
@@ -510,12 +517,12 @@
         }
 
         async function resetKey(key) {
-            if (!confirm(`Reset device binding cho key ${key}?`)) return;
+            if (!confirm(`Reset liên kết & mở khóa cho key ${key}?`)) return;
 
             const result = await apiCall('POST', `/admin/keys/${encodeURIComponent(key)}/reset`);
 
             if (result.success) {
-                showToast('Đã reset device binding', 'success');
+                showToast('Đã reset liên kết & mở khóa key', 'success'); loadStats();
                 loadKeys();
             } else {
                 showToast(result.message, 'error');
@@ -567,13 +574,13 @@
                     <tr>
                         <td class="key-code" onclick="copyToClipboard('${item.key}')" title="Click để copy">${item.key}</td>
                         <td>${escapeHtml(item.studentId || (item.violation ? `⚠ ${item.violation}` : '--'))}</td>
-                        <td><span class="key-type ${item.keyType}">${item.keyType === 'shared' ? 'Chung' : 'Thường'}</span></td>
+                        <td><span class="key-type ${item.keyType}">${item.keyType === 'shared' ? 'Chung' : (item.binding === 'device' ? 'Thường (Máy)' : 'Thường (MSSV)')}</span></td>
                         <td><span class="key-status ${statusClass}">${statusText}</span></td>
                         <td class="time-cell">${item.expiresAt ? formatTime(item.expiresAt) : '∞'}</td>
                         <td class="device-cell" title="${item.deviceId || ''}">${item.deviceId ? item.deviceId.substring(0, 8) + '...' : '--'}</td>
                         <td>${item.usageCount || 0}</td>
                         <td class="action-btns">
-                            ${item.keyType === 'regular' && item.deviceId ? `<button class="btn btn-outline btn-sm" onclick="resetKey('${item.key}')" title="Reset device">🔄</button>` : ''}
+                            ${item.keyType === 'regular' && (item.boundAt || item.deviceId || item.studentId || item.revoked) ? `<button class="btn btn-outline btn-sm" onclick="resetKey('${item.key}')" title="Reset liên kết / Mở khóa">🔄</button>` : ''}
                             <button class="btn btn-danger btn-sm" onclick="deleteKey('${item.key}')" title="Xóa">🗑</button>
                         </td>
                     </tr>

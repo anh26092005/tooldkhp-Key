@@ -329,7 +329,15 @@ class ApiClient {
 
             // A desktop license session can expire or disappear after restart.
             if (response.status === 403 && this.licenseRequired && !isRetry) {
-                const keyResult = await this.validateKey(this.getAccessKey(), this.studentInfo?.maSinhVien || '');
+                let errBody = null;
+                try {
+                    errBody = await response.clone().json();
+                } catch (_) { }
+                if (errBody && errBody.licenseRevoked) {
+                    this.clearSession();
+                    return { success: false, licenseRevoked: true, message: errBody.message || 'Key đã hết hạn hoặc bị thu hồi' };
+                }
+                const keyResult = await this.validateKey(this.getAccessKey(), this.studentInfo?.maSinhVien || storedStudentId || '');
                 if (keyResult.allowed) return await this.request(method, endpoint, data, true, signal);
                 this.clearSession();
                 return { success: false, message: keyResult.message || 'Vui lòng kích hoạt key' };
@@ -535,6 +543,12 @@ class ApiClient {
     }
 
     async logout() {
+        try {
+            await fetch(`${this.baseUrl}/user/logout`, {
+                method: 'POST',
+                credentials: 'include'
+            });
+        } catch (_) { }
         this.clearCredentials();
         this.clearSession();
         return { success: true, message: 'Đăng xuất thành công' };

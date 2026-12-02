@@ -1,21 +1,39 @@
-# Key cho bản EXE và trang quản trị Cloudflare
+# Key cho bản EXE & Trang Admin duy nhất trên Cloudflare
 
-## 1. Triển khai Cloudflare Worker
+## 1. Triển khai 1 trang Admin duy nhất trên Cloudflare Worker
 
-Deploy repo này bằng Cloudflare Workers, sử dụng lệnh `npx wrangler deploy` tại thư mục gốc. Worker dùng thư mục `public` và API trong `functions/`. KV namespace được gắn qua binding `DKHP_KEYS` trong `wrangler.toml`; ID phải thuộc tài khoản Cloudflare đang triển khai. Trang quản trị ở `https://<domain-worker>/admin.html` và API key ở `/api/keys/`.
+1. Kiểm tra KV binding `DKHP_KEYS` trong `wrangler.jsonc` (ID phải thuộc tài khoản Cloudflare của bạn).
+2. Đặt mật khẩu quản trị dưới dạng secret (chỉ cần làm 1 lần):
+   ```bash
+   npx wrangler secret put ADMIN_PASSWORD
+   ```
+3. Deploy Worker + trang Admin lên Cloudflare:
+   ```bash
+   npx wrangler deploy
+   ```
+4. Sau khi deploy xong, ghi lại URL gốc Worker (ví dụ `https://tooldkhp-golang.<subdomain>.workers.dev`).
+   * Trang Admin duy nhất: `https://<domain-worker>/admin.html`
+   * API xác thực key: `https://<domain-worker>/api/keys/validate`
 
-Tạo secret `ADMIN_PASSWORD` trong phần biến môi trường của Cloudflare Worker cho môi trường deploy đang dùng, rồi deploy lại. Sử dụng một mật khẩu mới đủ mạnh; mật khẩu cũ có trong source không còn được dùng bởi API Cloudflare. Admin đăng nhập bằng mật khẩu secret đó. Không đưa mật khẩu hoặc thông tin tài khoản vào source.
+## 2. Build file EXE gắn với Cloudflare Worker
 
-## 2. Build EXE
+1. Cài Go SDK, chạy `build-go.bat` và nhập URL gốc HTTPS của Worker (ví dụ `https://tooldkhp-golang.<subdomain>.workers.dev`).
+   * Hoặc đặt biến môi trường `set KEY_SERVER_URL=https://tooldkhp-golang.<subdomain>.workers.dev` trước khi chạy `build-go.bat`.
+2. Script sẽ:
+   * Nhúng URL máy chủ key trực tiếp vào binary `dkhp-tool-golang.exe`.
+   * Tự động tắt toàn bộ trang admin cục bộ (`/admin.html`, `/api/keys/*`) và không tạo file `data/keys.json` trong bản `.exe`.
+   * Tạo sẵn thư mục phát hành `dist-exe/` gồm `dkhp-tool-golang.exe` + `public/` (đã loại bỏ `admin.html`).
+3. Nén thư mục `dist-exe/` để gửi cho người dùng. Khi đổi URL Worker, chỉ cần build lại.
 
-Cài Go, chạy `build-go.bat` và nhập URL gốc HTTPS của Worker khi được hỏi, ví dụ `https://ten-worker.ten-tai-khoan.workers.dev` (không thêm `/admin.html` hoặc `/api`). Có thể đặt biến môi trường `KEY_SERVER_URL` trước khi chạy để bỏ qua câu hỏi. Script tạo `dkhp-tool-golang.exe` tại thư mục gốc; URL key được gắn vào file lúc build. Build lại khi URL thay đổi.
+## 3. Tạo Key & Sử dụng
 
-EXE cần thư mục `public` cạnh file để phục vụ giao diện. Phát hành EXE cùng thư mục này. Khởi chạy EXE và truy cập địa chỉ localhost được in ra màn hình.
-
-## 3. Sử dụng
-
-Tạo key trong trang admin Cloudflare. Nhập key đó vào EXE trước khi đăng nhập Portal. EXE xác thực online qua `/api/keys/validate`; nếu Cloudflare không truy cập được hoặc key không hợp lệ, việc kích hoạt thất bại. Key regular được gắn với mã thiết bị do backend Go lấy từ hệ thống, còn key shared dùng chung. Dùng chức năng reset trong admin khi cần thay thiết bị.
-
-Phiên kích hoạt trong tiến trình EXE có thời hạn 12 giờ, được kiểm tra lại khi cần và khi mở lại trang; key được ghi nhớ trên trình duyệt. Key bị xóa/hết hạn sẽ không được chấp nhận ở lần kiểm tra kế tiếp. Những worker đã khởi chạy không tự dừng khi key bị thu hồi.
-
-Việc kiểm tra là trực tuyến và dựa trên client EXE do người dùng nắm giữ: không thể bảo đảm chống sửa đổi binary. Cloudflare KV có tính nhất quán cuối cùng, nên cập nhật/thu hồi key hoặc gắn thiết bị có thể chưa phản ánh ngay ở mọi nơi.
+1. Mở trang Admin duy nhất tại `https://<domain-worker>/admin.html` và đăng nhập bằng `ADMIN_PASSWORD`.
+2. Chọn loại key khi tạo:
+   * **Key thường — gắn MSSV (mặc định):** khóa chặt theo 1 MSSV đầu tiên kích hoạt; nếu MSSV khác đăng nhập bằng key đó sẽ bị chặn (không dùng được), còn MSSV chủ key vẫn dùng bình thường (không tự thu hồi key).
+   * **Key thường — gắn Thiết bị:** khóa theo mã máy Windows (`MachineGuid`) đầu tiên kích hoạt; máy khác sẽ không dùng được key đó.
+   * **Key chung (`shared`):** dùng chung nhiều máy/MSSV đến hết thời hạn.
+3. Khi người dùng mở `dkhp-tool-golang.exe` và truy cập `http://localhost:3000`:
+   * Bắt buộc nhập **MSSV**, **Mật khẩu** và **Mã Key kích hoạt** mới đăng nhập được vào Portal.
+   * Mọi API trong `.exe` đều bị chặn (`403`) nếu chưa kích hoạt key hợp lệ từ Cloudflare.
+   * Trong khi chạy, `.exe` tự kiểm tra lại trạng thái key định kỳ mỗi 3 phút; nếu admin xóa hoặc thu hồi key trên Cloudflare, phiên làm việc sẽ tự đăng xuất.
+   * Khi admin cần cấp lại key bị thu hồi hoặc đổi máy/MSSV, bấm nút **🔄 Reset** ngay trên trang Admin Cloudflare.

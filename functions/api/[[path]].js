@@ -34,30 +34,25 @@ export async function onRequest(context) {
         let body = {};
         try { body = await request.json(); } catch (_) { }
         if (!body.key || !body.username || !body.password) return jsonResponse({ success: false, message: 'Vui lòng nhập MSSV, mật khẩu và key kích hoạt' }, 400);
+        const username = String(body.username || '').trim();
         const key = String(body.key).trim().toUpperCase();
         const stored = await env.DKHP_KEYS.get(key);
         if (!stored) return jsonResponse({ success: false, message: 'Key không tồn tại' }, 403);
         const license = JSON.parse(stored);
         if (license.revoked) return jsonResponse({ success: false, message: 'Key đã bị thu hồi' }, 403);
         const binding = license.keyType === 'shared' ? 'shared' : (license.binding || 'device');
-        if (binding === 'student' && license.studentId && license.studentId !== body.username) {
-            license.revoked = true;
-            license.violation = `Kích hoạt bởi MSSV ${license.studentId}; phát hiện đăng nhập bởi MSSV ${body.username} lúc ${new Date().toISOString()}`;
-            await env.DKHP_KEYS.put(key, JSON.stringify(license));
-            return jsonResponse({ success: false, message: 'Phát hiện key dùng bởi MSSV khác. Key đã bị thu hồi và admin đã được thông báo.' }, 403);
+        if (binding === 'student' && license.studentId && String(license.studentId).trim().toLowerCase() !== username.toLowerCase()) {
+            return jsonResponse({ success: false, message: 'Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này.' }, 403);
         }
         if (binding === 'device' && license.deviceId && license.deviceId !== body.deviceId) {
-            license.revoked = true;
-            license.violation = `Phát hiện thiết bị khác dùng key lúc ${new Date().toISOString()}`;
-            await env.DKHP_KEYS.put(key, JSON.stringify(license));
-            return jsonResponse({ success: false, message: 'Phát hiện key dùng trên thiết bị khác. Key đã bị thu hồi và admin đã được thông báo.' }, 403);
+            return jsonResponse({ success: false, message: 'Key này đã được kích hoạt trên thiết bị khác.' }, 403);
         }
         if (license.expiresAt && new Date(license.expiresAt) < new Date()) return jsonResponse({ success: false, message: 'Key đã hết hạn' }, 403);
         if (!license.boundAt) {
             license.boundAt = new Date().toISOString();
             const days = { '1day': 1, '7days': 7, '30days': 30 }[license.duration];
             license.expiresAt = days ? new Date(Date.now() + days * 86400000).toISOString() : null;
-            if (binding === 'student') license.studentId = body.username;
+            if (binding === 'student') license.studentId = username;
             else if (binding === 'device') license.deviceId = body.deviceId;
             await env.DKHP_KEYS.put(key, JSON.stringify(license));
         }
@@ -109,11 +104,8 @@ export async function onRequest(context) {
         const license = JSON.parse(keyText);
         if (license.revoked || (license.expiresAt && new Date(license.expiresAt) < new Date()))
             return jsonResponse({ success: false, licenseRevoked: true, message: 'Key đã hết hạn hoặc bị thu hồi. Bạn đã bị đăng xuất.' }, 403);
-        if (license.keyType !== 'shared' && license.binding === 'student' && license.studentId && license.studentId !== studentId) {
-            license.revoked = true;
-            license.violation = `Kích hoạt bởi MSSV ${license.studentId}; phát hiện MSSV ${studentId} lúc ${new Date().toISOString()}`;
-            await env.DKHP_KEYS.put(accessKey, JSON.stringify(license));
-            return jsonResponse({ success: false, licenseRevoked: true, message: 'Key dùng bởi MSSV khác; key đã bị thu hồi và bạn đã bị đăng xuất.' }, 403);
+        if (license.keyType !== 'shared' && license.binding === 'student' && license.studentId && String(license.studentId).trim().toLowerCase() !== studentId.toLowerCase()) {
+            return jsonResponse({ success: false, licenseRevoked: true, message: 'Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này.' }, 403);
         }
         const headers = new Headers({
             'Accept': 'application/json, text/plain, */*',
@@ -183,17 +175,19 @@ export async function onRequest(context) {
             if (binding === 'student') keyData.studentId = studentId;
             else if (binding === 'device') keyData.deviceId = deviceId;
         }
-        const mismatch = binding === 'student' ? keyData.studentId !== studentId : binding === 'device' && keyData.deviceId !== deviceId;
+        const mismatch = binding === 'student'
+            ? String(keyData.studentId || '').trim().toLowerCase() !== studentId.toLowerCase()
+            : binding === 'device' && keyData.deviceId !== deviceId;
         if (mismatch) {
-            keyData.revoked = true;
-            keyData.violation = `Kích hoạt bởi ${keyData.studentId || keyData.deviceId || 'không rõ'}; phát hiện ${studentId || deviceId} lúc ${new Date().toISOString()}`;
-            await env.DKHP_KEYS.put(key, JSON.stringify(keyData));
-            return jsonResponse({ allowed: false, revoked: true, message: 'Phát hiện dùng key trên tài khoản khác. Key đã bị thu hồi.' });
+            const msg = binding === 'student'
+                ? 'Key này đã được gắn với MSSV khác, không thể sử dụng cho MSSV này.'
+                : 'Key này đã được kích hoạt trên thiết bị khác.';
+            return jsonResponse({ allowed: false, message: msg });
         }
         keyData.usageCount = (keyData.usageCount || 0) + 1;
         keyData.lastUsed = new Date().toISOString();
         await env.DKHP_KEYS.put(key, JSON.stringify(keyData));
-        return jsonResponse({ allowed: true, keyType: keyData.keyType, expiresAt: keyData.expiresAt });
+        return jsonResponse({ allowed: true, keyType: keyData.keyType, binding, expiresAt: keyData.expiresAt });
     }
 
     // 2. Admin Login
@@ -251,11 +245,12 @@ export async function onRequest(context) {
             const keyData = {
                 key: newKey,
                 keyType,
-                binding: keyType === 'shared' ? 'shared' : 'student',
+                binding: keyType === 'shared' ? 'shared' : (body.binding === 'device' ? 'device' : 'student'),
                 createdAt: now.toISOString(),
                 duration,
                 expiresAt: null, // Calculated on first activation
                 deviceId: null,
+                studentId: null,
                 usageCount: 0
             };
 
@@ -304,9 +299,13 @@ export async function onRequest(context) {
         if (val) {
             const data = JSON.parse(val);
             data.deviceId = null;
+            data.studentId = null;
             data.boundAt = null;
+            data.expiresAt = null;
+            data.revoked = false;
+            data.violation = null;
             await env.DKHP_KEYS.put(keyToReset, JSON.stringify(data));
-            return jsonResponse({ success: true, message: 'Đã reset binding' });
+            return jsonResponse({ success: true, message: 'Đã reset liên kết & mở khóa key' });
         }
         return jsonResponse({ success: false, message: 'Key not found' });
     }
@@ -326,11 +325,11 @@ export async function onRequest(context) {
                 const d = JSON.parse(val);
                 total++;
                 if (d.keyType === 'shared') activeShared++; else activeRegular++;
-                if (d.deviceId) boundKeys++;
+                if (d.boundAt || d.deviceId || d.studentId) boundKeys++;
                 if (d.lastUsed && d.lastUsed.startsWith(today)) usedToday++;
             }
         }
-        return jsonResponse({ success: true, stats: { total, activeRegular, activeShared, boundKeys, usedToday } });
+        return jsonResponse({ success: true, stats: { total, activeRegular, activeShared, bound: boundKeys, boundKeys, usedToday } });
     }
 
 

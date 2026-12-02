@@ -32,21 +32,59 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     } catch (e) { }
 
+    // Ensure access-key input exists in DOM even if browser served stale HTML.
+    function ensureAccessKeyField() {
+        let keyGroup = document.getElementById('access-key-group');
+        let keyInput = document.getElementById('access-key-input');
+        if (!keyGroup) {
+            const loginForm = document.getElementById('login-form');
+            const rememberGroup = loginForm ? loginForm.querySelector('.remember-group') : null;
+            if (loginForm) {
+                keyGroup = document.createElement('div');
+                keyGroup.id = 'access-key-group';
+                keyGroup.className = 'form-group';
+                keyGroup.style.cssText = 'margin-top: 4px; margin-bottom: 12px;';
+                keyGroup.innerHTML = '<label for="access-key-input">🔑 Mã Key kích hoạt</label><input type="text" id="access-key-input" name="accessKey" placeholder="Nhập key kích hoạt" autocomplete="off" style="font-family: inherit; font-weight: 500;">';
+                if (rememberGroup) loginForm.insertBefore(keyGroup, rememberGroup);
+                else loginForm.prepend(keyGroup);
+                keyInput = document.getElementById('access-key-input');
+            }
+        }
+        return { keyGroup, keyInput };
+    }
+
     // The desktop build needs an online license before using its API.
     let licenseAllowed = false;
     try {
-        const configResponse = await fetch('/api/license/config');
+        const configResponse = await fetch('/api/license/config', { cache: 'no-store' });
         if (configResponse.ok) {
             const config = await configResponse.json();
             api.licenseRequired = config.required === true;
         }
         // Cloudflare Pages does not expose this desktop-only endpoint.
         licenseAllowed = !api.licenseRequired;
+        const { keyGroup, keyInput } = ensureAccessKeyField();
         if (api.licenseRequired) {
-            document.getElementById('access-key-group').style.display = '';
-            const keyResult = await api.validateKey(savedKey, api.studentInfo?.maSinhVien || '');
-            licenseAllowed = keyResult.allowed === true;
-            if (!licenseAllowed && savedKey) showError(document.getElementById('login-error'), keyResult.message || 'Key không hợp lệ');
+            if (keyGroup) keyGroup.style.display = 'block';
+            if (keyInput) {
+                keyInput.required = true;
+                if (savedKey && !keyInput.value) keyInput.value = savedKey;
+            }
+
+            if (savedKey) {
+                const storedStudentId = api.studentInfo?.maSinhVien || (typeof localStorage !== 'undefined' ? (localStorage.getItem('dkhp_student_id') || '') : '');
+                const keyResult = await api.validateKey(savedKey, storedStudentId);
+                licenseAllowed = keyResult.allowed === true;
+                if (!licenseAllowed) {
+                    if (keyResult.revoked) api.saveAccessKey('');
+                    showError(document.getElementById('login-error'), keyResult.message || 'Key không hợp lệ');
+                }
+            } else {
+                licenseAllowed = false;
+            }
+        } else {
+            if (keyGroup) keyGroup.style.display = 'none';
+            if (keyInput) keyInput.required = false;
         }
     } catch (_) {
         licenseAllowed = false;
@@ -306,12 +344,28 @@ async function handleLogin(e) {
     try {
         let result;
 
-        // Desktop builds validate the key with Cloudflare before Portal login.
+        // Validate required inputs before calling license/login APIs.
         const accessKeyInput = document.getElementById('access-key-input');
         const accessKey = accessKeyInput ? accessKeyInput.value.trim() : '';
+        const usernameInput = document.getElementById('username-input');
+        const passwordInput = document.getElementById('password-input');
+        const username = usernameInput ? usernameInput.value.trim() : '';
+        const password = passwordInput ? passwordInput.value : '';
+
+        if (currentLoginTab === 'portal' && (!username || !password)) {
+            showError(errorEl, 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu');
+            return;
+        }
+        if (api.licenseRequired && !accessKey) {
+            showError(errorEl, 'Vui lòng nhập mã Key kích hoạt để đăng nhập');
+            return;
+        }
+
+        // Desktop builds validate the key with Cloudflare before Portal login.
         if (api.licenseRequired) {
-            const keyResult = await api.validateKey(accessKey, document.getElementById('username-input')?.value.trim() || '');
+            const keyResult = await api.validateKey(accessKey, username);
             if (!keyResult.allowed) {
+                if (keyResult.revoked) api.saveAccessKey('');
                 showError(errorEl, keyResult.message || 'Key không hợp lệ');
                 return;
             }
@@ -321,23 +375,6 @@ async function handleLogin(e) {
         }
 
         if (currentLoginTab === 'portal') {
-            const usernameInput = document.getElementById('username-input');
-            const passwordInput = document.getElementById('password-input');
-            const username = usernameInput ? usernameInput.value.trim() : '';
-            const password = passwordInput ? passwordInput.value : '';
-
-            if (!username || !password) {
-                if (btn) {
-                    btn.disabled = false;
-                    const btnText = btn.querySelector('.btn-text');
-                    if (btnText) btnText.textContent = 'Đăng nhập';
-                    const loader = btn.querySelector('.btn-loader');
-                    if (loader) loader.classList.add('hidden');
-                }
-                showError(errorEl, 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu');
-                return;
-            }
-
             const remember = document.getElementById('remember-login')?.checked ?? true;
             result = await api.login(username, password, remember);
         } else {

@@ -98,6 +98,130 @@ test('browser license endpoint validates a key in KV instead of forwarding to Po
     });
     const response = await onRequest({ request, params: { path: ['license', 'validate'] }, env });
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).allowed, true);
+    const body = await response.json();
+    assert.equal(body.allowed, true);
+    assert.equal(body.binding, 'student');
     assert.equal(JSON.parse(saved.get('KEY')).studentId, 'SV001');
+});
+
+test('admin generate, stats, and reset support both student and device keys cleanly', async () => {
+    const saved = new Map();
+    const env = {
+        ADMIN_PASSWORD: 'secret-admin-pass',
+        DKHP_KEYS: {
+            get: async key => saved.get(key) ?? null,
+            put: async (key, value) => saved.set(key, value),
+            list: async () => ({ keys: Array.from(saved.keys()).map(name => ({ name })) })
+        }
+    };
+    const authHeaders = { 'content-type': 'application/json', Authorization: 'Bearer secret-admin-pass' };
+
+    // Generate device-bound key
+    const genRes = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/admin/keys/generate', {
+            method: 'POST', headers: authHeaders,
+            body: JSON.stringify({ keyType: 'regular', binding: 'device', duration: '7days', customKey: 'EXE-DEV-1' })
+        }),
+        params: { path: ['keys', 'admin', 'keys', 'generate'] },
+        env
+    });
+    assert.equal(genRes.status, 200);
+    const genData = await genRes.json();
+    assert.equal(genData.success, true);
+    assert.equal(genData.key.binding, 'device');
+
+    // Validate binds deviceId and returns binding
+    const valRes = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'EXE-DEV-1', deviceId: 'machine-guid-1' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    const valData = await valRes.json();
+    assert.equal(valData.allowed, true);
+    assert.equal(valData.binding, 'device');
+
+    // Stats counts bound properly
+    const statsRes = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/admin/stats', { method: 'GET', headers: authHeaders }),
+        params: { path: ['keys', 'admin', 'stats'] },
+        env
+    });
+    const statsData = await statsRes.json();
+    assert.equal(statsData.stats.bound, 1);
+
+    // Mismatch rejects the other device WITHOUT revoking the key; original device still works
+    const badRes = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'EXE-DEV-1', deviceId: 'other-machine' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    const badData = await badRes.json();
+    assert.equal(badData.allowed, false);
+    assert.notEqual(badData.revoked, true);
+    assert.notEqual(JSON.parse(saved.get('EXE-DEV-1')).revoked, true);
+
+    const ownerAgain = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'EXE-DEV-1', deviceId: 'machine-guid-1' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    assert.equal((await ownerAgain.json()).allowed, true);
+
+    // Student-bound key blocks a different MSSV without revoking, and original MSSV still works
+    saved.set('STU-KEY-1', JSON.stringify({ key: 'STU-KEY-1', keyType: 'regular', binding: 'student', duration: '7days', expiresAt: null }));
+    const firstStu = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'STU-KEY-1', studentId: 'SV001' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    assert.equal((await firstStu.json()).allowed, true);
+
+    const otherStu = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'STU-KEY-1', studentId: 'SV002' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    const otherStuData = await otherStu.json();
+    assert.equal(otherStuData.allowed, false);
+    assert.notEqual(otherStuData.revoked, true);
+    assert.notEqual(JSON.parse(saved.get('STU-KEY-1')).revoked, true);
+
+    const firstStuAgain = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/validate', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: 'STU-KEY-1', studentId: 'SV001' })
+        }),
+        params: { path: ['keys', 'validate'] },
+        env
+    });
+    assert.equal((await firstStuAgain.json()).allowed, true);
+
+    const resetRes = await onRequest({
+        request: new Request('https://example.pages.dev/api/keys/admin/keys/EXE-DEV-1/reset', {
+            method: 'POST', headers: authHeaders
+        }),
+        params: { path: ['keys', 'admin', 'keys', 'EXE-DEV-1', 'reset'] },
+        env
+    });
+    assert.equal((await resetRes.json()).success, true);
+    const resetKeyData = JSON.parse(saved.get('EXE-DEV-1'));
+    assert.equal(resetKeyData.revoked, false);
+    assert.equal(resetKeyData.deviceId, null);
+    assert.equal(resetKeyData.studentId, null);
+    assert.equal(resetKeyData.boundAt, null);
 });

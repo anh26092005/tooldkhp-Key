@@ -21,11 +21,21 @@ func PostLogin(c *gin.Context) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Key      string `json:"key"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Username == "" || body.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"message": "Vui lòng nhập tên đăng nhập và mật khẩu",
+		})
+		return
+	}
+
+	if allowed, revoked, msg := VerifyDesktopLoginLicense(c, body.Username, body.Key); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success":        false,
+			"licenseRevoked": revoked,
+			"message":        msg,
 		})
 		return
 	}
@@ -128,6 +138,7 @@ func GetSummaryProfile(c *gin.Context) {
 // PostLogout xử lý đăng xuất
 // POST /api/user/logout
 func PostLogout(c *gin.Context) {
+	ClearDesktopLicenseSession(c)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Đăng xuất thành công",
