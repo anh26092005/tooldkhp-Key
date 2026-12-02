@@ -19,8 +19,8 @@ const (
 	// DefaultPort là port mặc định khi không có biến môi trường PORT
 	DefaultPort = 3000
 
-	// MultiPortCount là số lượng port mở khi chạy Multi-Port mode
-	MultiPortCount = 10
+	// MultiPortCount là số lượng port mở mặc định (1 cổng: 3000)
+	MultiPortCount = 1
 
 	// AdminPassword là mật khẩu quản trị mặc định
 	AdminPassword = "Concat123@"

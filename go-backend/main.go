@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -41,15 +40,14 @@ func main() {
 		}
 		runSingleServer(port)
 	} else {
-		// ===== Multi-port mode (Offline / .exe) =====
+		// ===== Single port mode (Offline / .exe - chỉ chạy cổng 3000) =====
 		fmt.Println("==================================================")
-		fmt.Println("🚀 Khởi động ĐKHP Tool - Multi-Port (3000-3009)...")
+		fmt.Println("🚀 Khởi động ĐKHP Tool - Cổng 3000...")
 		if strings.TrimSpace(config.LicenseServerURL) != "" {
 			fmt.Println("🔐 Chế độ Key bản quyền: ĐANG BẬT (kết nối Cloudflare Admin)")
 		}
 		fmt.Println("==================================================")
-		fmt.Printf("Đang mở %d luồng server độc lập, vui lòng chờ...\n\n", config.MultiPortCount)
-		runMultiPortServers()
+		runSingleServer(config.DefaultPort)
 	}
 }
 
@@ -251,52 +249,8 @@ func runSingleServer(port int) {
 		}
 	}()
 
-	log.Printf("✅ [Luồng %d] Sẵn sàng tại: http://localhost:%d", port, port)
+	log.Printf("✅ Sẵn sàng tại: http://localhost:%d", port)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("❌ Lỗi khởi động server port %d: %v", port, err)
 	}
-}
-
-// runMultiPortServers chạy 10 server song song trên các port 3000-3009
-func runMultiPortServers() {
-	var wg sync.WaitGroup
-	servers := make([]*http.Server, config.MultiPortCount)
-
-	for i := 0; i < config.MultiPortCount; i++ {
-		port := config.DefaultPort + i
-		router := setupRouter()
-		addr := fmt.Sprintf("0.0.0.0:%d", port)
-
-		srv := &http.Server{
-			Addr:    addr,
-			Handler: router,
-		}
-		servers[i] = srv
-
-		wg.Add(1)
-		go func(p int, s *http.Server) {
-			defer wg.Done()
-			log.Printf("✅ [Luồng %d] Sẵn sàng tại: http://localhost:%d", p, p)
-			if err := s.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				log.Printf("❌ Lỗi ở port %d: %v", p, err)
-			}
-		}(port, srv)
-	}
-
-	// Graceful shutdown
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-
-	log.Println("\n🛑 Đang đóng tất cả các server...")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	for _, srv := range servers {
-		if err := srv.Shutdown(ctx); err != nil {
-			log.Printf("⚠️ Lỗi shutdown: %v", err)
-		}
-	}
-	wg.Wait()
-	log.Println("✅ Đã đóng tất cả thành công.")
 }
