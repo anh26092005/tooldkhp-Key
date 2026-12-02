@@ -43,9 +43,6 @@ func main() {
 		// ===== Single port mode (Offline / .exe - chỉ chạy cổng 3000) =====
 		fmt.Println("==================================================")
 		fmt.Println("🚀 Khởi động ĐKHP Tool - Cổng 3000...")
-		if strings.TrimSpace(config.LicenseServerURL) != "" {
-			fmt.Println("🔐 Chế độ Key bản quyền: ĐANG BẬT (kết nối Cloudflare Admin)")
-		}
 		fmt.Println("==================================================")
 		runSingleServer(config.DefaultPort)
 	}
